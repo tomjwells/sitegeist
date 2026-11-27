@@ -499,3 +499,135 @@ test(
 		}
 	},
 );
+
+/**
+ * Video and audio artifacts (Tom, 2026-11-27: "Yes build a player. Make sure downloading from there is easy too
+ * though"). A Manim MP4 (SITEGEIST_VIDEO_FIXTURE, default the R730's examples/two-children render), a WebM and an
+ * Ogg/Opus clip made with ffmpeg are seeded as artifacts. Asserts: each plays in <video>/<audio> on a blob: URL of
+ * its exact bytes (metadata loads, duration right), and both download buttons (header icon, labelled button under
+ * the player) save the file with its name and exact size.
+ */
+test(
+	"built extension: video and audio artifacts play in the panel and download in one click",
+	{ timeout: 180_000 },
+	async () => {
+		const { execFileSync } = await import("node:child_process");
+		const work = await mkdtemp(join(tmpdir(), "sitegeist-media-"));
+		const webmPath = join(work, "clip.webm");
+		const oggPath = join(work, "voice.ogg");
+		const ff = (args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args], { timeout: 60_000 });
+		ff([
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc=size=640x360:rate=25:duration=3",
+			"-c:v",
+			"libvpx-vp9",
+			"-b:v",
+			"200k",
+			webmPath,
+		]);
+		ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "libopus", oggPath]);
+		const mp4Path =
+			process.env.SITEGEIST_VIDEO_FIXTURE ?? "/home/vscode/code/video/examples/two-children/out/two-children.mp4";
+		const mp4 = await readFile(mp4Path);
+		const webm = await readFile(webmPath);
+		const ogg = await readFile(oggPath);
+		const userDataDir = await mkdtemp(join(tmpdir(), "sitegeist-artifacts-media-"));
+		const { context, panelUrl } = await launch(userDataDir);
+		try {
+			const page = await openSession(
+				context,
+				panelUrl,
+				artifactSession([
+					{ filename: "voice.ogg", content: ogg.toString("base64") },
+					{ filename: "clip.webm", content: webm.toString("base64") },
+					{ filename: "two-children.mp4", content: mp4.toString("base64") },
+				]),
+			);
+			const tab = async (name: string) => {
+				await page.click(`artifacts-panel button[data-filename="${name}"]`);
+			};
+			const media = (sel: string) =>
+				page.evaluate((s) => {
+					const el = Array.from(document.querySelectorAll<HTMLMediaElement>(s)).find((e) =>
+						e.checkVisibility({ visibilityProperty: true }),
+					);
+					return el
+						? {
+								src: el.currentSrc || el.src,
+								ready: el.readyState,
+								duration: el.duration,
+								error: el.error?.code ?? 0,
+							}
+						: undefined;
+				}, sel);
+
+			// WebM: plays (metadata loaded, 3 s), blob holds the exact bytes.
+			await tab("clip.webm");
+			const w = await until(
+				() => media("sg-media-artifact video"),
+				(m) => (m?.ready ?? 0) >= 1,
+				20_000,
+				"webm metadata",
+			);
+			assert.ok(w?.src.startsWith("blob:"), String(w?.src));
+			assert.ok(Math.abs((w?.duration ?? 0) - 3) < 0.2, `webm duration ${w?.duration}`);
+			assert.equal(await blobAlive(page, w?.src ?? ""), webm.length);
+
+			// Audio: <audio>, 2 s.
+			await tab("voice.ogg");
+			const a = await until(
+				() => media("sg-media-artifact audio"),
+				(m) => (m?.ready ?? 0) >= 1,
+				20_000,
+				"ogg metadata",
+			);
+			assert.ok(Math.abs((a?.duration ?? 0) - 2) < 0.2, `ogg duration ${a?.duration}`);
+
+			// The Manim MP4 (H.264): blob holds the bytes; playback depends on the browser's codecs (Chrome and Firefox
+			// on macOS have H.264; open-source Chromium builds may not, and then the panel says so and offers the download).
+			await tab("two-children.mp4");
+			const m = await until(
+				() => media("sg-media-artifact video"),
+				(v) => v !== undefined && (v.ready >= 1 || v.error !== 0),
+				20_000,
+				"mp4 metadata or error",
+			);
+			assert.equal(await blobAlive(page, m?.src ?? ""), mp4.length);
+			const codecH264 = await page.evaluate(() =>
+				document.createElement("video").canPlayType('video/mp4; codecs="avc1.640028"'),
+			);
+			console.log(
+				`mp4: readyState=${m?.ready} duration=${m?.duration} error=${m?.error} canPlayType(h264)="${codecH264}"`,
+			);
+			if (codecH264)
+				assert.ok((m?.ready ?? 0) >= 1 && (m?.duration ?? 0) > 100, "mp4 plays where H.264 is supported");
+			else
+				assert.match(
+					await page.evaluate(
+						() => document.querySelector("sg-media-artifact .sg-media-play-error")?.textContent ?? "",
+					),
+					/cannot play/,
+				);
+			await shot(page, "media-mp4.png");
+
+			// Downloads: the labelled button under the player and the header icon both save the exact file.
+			const label = (
+				(await page.locator("sg-media-artifact .sg-media-download button:visible").textContent()) ?? ""
+			).trim();
+			assert.match(label, /Download two-children\.mp4 \(7\.\d MB\)/);
+			for (const sel of [".sg-media-download button:visible", ".sg-media-download-header button:visible"]) {
+				const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 15_000 }), page.click(sel)]);
+				assert.equal(dl.suggestedFilename(), "two-children.mp4", sel);
+				const saved = join(work, `dl-${sel.length}.mp4`);
+				await dl.saveAs(saved);
+				assert.equal((await readFile(saved)).length, mp4.length, `${sel} saves the exact bytes`);
+			}
+		} finally {
+			await context.close();
+			await rm(userDataDir, { recursive: true, force: true });
+			await rm(work, { recursive: true, force: true });
+		}
+	},
+);

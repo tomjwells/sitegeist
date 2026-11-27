@@ -275,6 +275,11 @@ const piWebUiPatches = [
 		file: /@mariozechner[\\/]pi-web-ui[\\/]dist[\\/]tools[\\/]artifacts[\\/]artifacts\.js$/,
 		imports: [
 			srcImport("SitegeistPdfArtifact as __SgPdfArtifact", "src/components/PdfArtifact.ts"),
+			// video/audio artifacts play in the panel (src/components/MediaArtifact.ts, Tom 2026-11-27)
+			srcImport(
+				"SitegeistMediaArtifact as __SgMediaArtifact, isMediaFilename as __sgIsMediaFilename",
+				"src/components/MediaArtifact.ts",
+			),
 			srcImport(
 				"maximizeButton as __sgMaximizeButton, setArtifactsMaximized as __sgSetArtifactsMaximized, watchArtifactsMaximized as __sgWatchArtifactsMaximized",
 				"src/components/artifacts-maximize.ts",
@@ -288,6 +293,16 @@ const piWebUiPatches = [
 			{
 				find: 'else if (type === "pdf") {\n                element = new PdfArtifact();',
 				replace: 'else if (type === "pdf") {\n                element = new __SgPdfArtifact();',
+			},
+			{
+				find: '    getFileType(filename) {\n        const ext = filename.split(".").pop()?.toLowerCase();',
+				replace:
+					'    getFileType(filename) {\n        if (__sgIsMediaFilename(filename))\n            return "media";\n        const ext = filename.split(".").pop()?.toLowerCase();',
+			},
+			{
+				find: "            else {\n                element = new GenericArtifact();",
+				replace:
+					'            else if (type === "media") {\n                element = new __SgMediaArtifact();\n            }\n            else {\n                element = new GenericArtifact();',
 			},
 			{
 				find: "    constructor() {\n        super(...arguments);\n        this._artifacts = new Map();",
