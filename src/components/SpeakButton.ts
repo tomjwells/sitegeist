@@ -10,7 +10,8 @@ const ATTRIBUTION = "Built with Fish Audio"; // Fish Audio Community License: sh
 
 /**
  * 🔊 on each assistant message, next to the copy button (scripts/build.mjs puts it in pi-web-ui's message footer).
- * Click to play, click again to stop; a spinner while the audio renders; a short note when speak fails.
+ * Click to play, click again to stop; a spinner while the audio renders; after a failure a note says why (for as long
+ * as the player is in its error state) and a click tries again.
  * Pause, position and speed are in the player bar under the header (SpeakBar.ts).
  * Light DOM, so the panel's Tailwind classes apply.
  */
@@ -60,7 +61,9 @@ export class SpeakButton extends LitElement {
 				? `Stop reading · ${ATTRIBUTION}`
 				: phase === "loading"
 					? `Rendering audio… click to cancel · ${ATTRIBUTION}`
-					: `Read aloud · ${ATTRIBUTION}`;
+					: phase === "error"
+						? `Try again · ${ATTRIBUTION}`
+						: `Read aloud · ${ATTRIBUTION}`;
 		const glyph =
 			phase === "playing" || phase === "paused"
 				? icon(Square, "xs")

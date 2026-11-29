@@ -7,9 +7,14 @@ import { DEFAULT_SPEAK_RATE, locateInParts, validRate } from "./timeline.js";
  * The read-aloud player (Tom, 2026-11-07). One audio element for the whole panel, so only one message plays at a
  * time. A message is split into chunks (chunk.ts); chunk 1 plays as soon as it arrives, and from the first click
  * speak is kept busy with the next chunk not yet rendered, one request at a time, to the end of the message (pump). Every fetched chunk stays in memory per voice + message, so a replay is instant (the
- * newest 40 messages are kept). A failed request is not retried: the button shows a short note and the next click
- * tries again. Requests still running when Tom stops are left to finish, so they land in the cache. Never logs the
- * message text.
+ * newest 40 messages are kept). Requests still running when Tom stops are left to finish, so they land in the cache.
+ * Never logs the message text.
+ *
+ * A failure never closes the player (Tom, 2026-11-29: "Even if for some reason the audio generation fails, why does the
+ * playback bar suddenly go. I didn't tell it to go!"). The run stays open in phase "error" at the position it reached,
+ * the bar and the button show why, and Try again (or play, or a seek) carries on from there. When speak did not answer
+ * at all (network drop, timeout, 503) the player tries again by itself after 3 s, 10 s and 30 s. Only Tom closes it:
+ * the bar's X, the message's own button, another message, a chat switch; or the message reaching its end.
  *
  * Player controls (Tom, 2026-11-09: "as fully featured as in the youtube extension"): pause/resume, seek anywhere on
  * one timeline across all chunks (timeline.ts), skip, and playback speed. The player bar (components/SpeakBar.ts)
@@ -17,7 +22,7 @@ import { DEFAULT_SPEAK_RATE, locateInParts, validRate } from "./timeline.js";
  * or a note changes. Seeking into a chunk that is not rendered yet shows the spinner and fetches it first.
  */
 
-export type SpeakPhase = "idle" | "loading" | "playing" | "paused";
+export type SpeakPhase = "idle" | "loading" | "playing" | "paused" | "error";
 
 interface Entry {
 	chunks: string[];
@@ -38,6 +43,8 @@ interface Source {
 interface Run {
 	id: number;
 	key: string;
+	/** The message's Markdown, for a retry that has to start over (the voice list failed). */
+	text: string;
 	/** Chunk requests of this run that failed: not tried again in this run. */
 	failed: Map<number, unknown>;
 	/** Set once the voice is known. */
@@ -45,6 +52,11 @@ interface Run {
 	playedAny: boolean;
 	/** True while the pump has a request out (see pump). */
 	pumping: boolean;
+	/** Why the run is in phase "error" (shown in the bar and next to the button). */
+	error: string | undefined;
+	/** Automatic retries since the audio last played (see RETRY_DELAYS_MS). */
+	retries: number;
+	retryTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 export interface SpeakStatus {
@@ -81,11 +93,14 @@ export interface SpeakProgress {
 	rate: number;
 	/** End of the audio rendered without a gap from the current chunk on (seconds at 1x): the bar's "ready" mark. */
 	buffered: number;
+	/** In phase "error": what went wrong, e.g. "speak is offline (M4 asleep?) · trying again". */
+	note: string | null;
 }
 
 const MAX_ENTRIES = 40;
 const VOICES_FRESH_MS = 10 * 60_000;
-const NOTE_MS = 10_000;
+/** Automatic retries when speak did not answer (offline / timeout / 503): after 3 s, 10 s, 30 s, then Tom decides. */
+export const RETRY_DELAYS_MS: readonly number[] = [3_000, 10_000, 30_000];
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export class SpeakPlayer extends EventTarget {
@@ -93,7 +108,6 @@ export class SpeakPlayer extends EventTarget {
 	private readonly entries = new Map<string, Entry>();
 	private readonly inflight = new Map<string, Promise<Blob | "skip">>();
 	private readonly attached = new Map<string, number>();
-	private readonly notes = new Map<string, { text: string; timer: ReturnType<typeof setTimeout> }>();
 	private run: Run | undefined;
 	private runSeq = 0;
 	private phase: SpeakPhase = "idle";
@@ -135,18 +149,35 @@ export class SpeakPlayer extends EventTarget {
 
 	/** What the button for this message shows. */
 	view(key: string): { phase: SpeakPhase; note: string | undefined } {
-		return { phase: this.run?.key === key ? this.phase : "idle", note: this.notes.get(key)?.text };
+		const run = this.run;
+		if (run?.key !== key) return { phase: "idle", note: undefined };
+		return { phase: this.phase, note: this.phase === "error" ? run.error : undefined };
 	}
 
-	/** Click: start this message (stopping any other), or stop it if it is the one playing/loading/paused. */
+	/** Click: start this message (stopping any other); on the open one: try again after a failure, else stop. */
 	toggle(text: string): void {
 		const key = messageKey(text);
-		if (this.run?.key === key) this.stop();
-		else void this.start(text, key);
+		if (this.run?.key === key) {
+			if (this.phase === "error") this.retry();
+			else this.stop();
+		} else void this.start(text, key);
+	}
+
+	/** After a failure: carry on from where it stopped. Does nothing in any other phase. */
+	retry(): void {
+		const run = this.run;
+		if (!run || this.phase !== "error") return;
+		this.clearRetry(run);
+		run.error = undefined;
+		this.wantPlay = true;
+		this.setPhase("loading");
+		if (!run.src) void this.start(run.text, run.key, run.retries);
+		else void this.playPart(run, this.part, this.pendingSeek);
 	}
 
 	stop(): void {
 		if (!this.run) return;
+		this.clearRetry(this.run);
 		this.run = undefined;
 		this.switchSeq++;
 		this.switching = false;
@@ -158,7 +189,8 @@ export class SpeakPlayer extends EventTarget {
 	togglePause(): void {
 		const run = this.run;
 		if (!run) return;
-		if (this.phase === "playing") {
+		if (this.phase === "error") this.retry();
+		else if (this.phase === "playing") {
 			this.wantPlay = false;
 			this.audio?.pause(); // the pause event sets the phase
 		} else if (this.phase === "loading") {
@@ -178,6 +210,14 @@ export class SpeakPlayer extends EventTarget {
 		if (!run?.src || !Number.isFinite(seconds)) return;
 		const durations = this.durations(run.src.entry);
 		const { part, offset } = locateInParts(durations, Math.max(0, seconds));
+		if (this.phase === "error") {
+			// a seek after a failure is also "try again", from the new place
+			this.clearRetry(run);
+			run.error = undefined;
+			this.wantPlay = true;
+			void this.playPart(run, part, offset);
+			return;
+		}
 		if (part === this.part) {
 			if (this.loadedPart === part && this.audio) this.audio.currentTime = offset;
 			else this.pendingSeek = offset;
@@ -215,6 +255,7 @@ export class SpeakPlayer extends EventTarget {
 			total: this.total(),
 			rate: this.rate,
 			buffered: this.buffered(),
+			note: this.phase === "error" ? (this.run.error ?? null) : null,
 		};
 	}
 
@@ -311,23 +352,9 @@ export class SpeakPlayer extends EventTarget {
 		a.playbackRate = this.rate;
 	}
 
-	private showNote(key: string, text: string): void {
-		const old = this.notes.get(key);
-		if (old) clearTimeout(old.timer);
-		this.trace.lastNote = text;
-		const timer = setTimeout(() => {
-			this.notes.delete(key);
-			this.dispatchEvent(new Event("change"));
-		}, NOTE_MS);
-		this.notes.set(key, { text, timer });
-		this.dispatchEvent(new Event("change"));
-	}
-
-	private clearNote(key: string): void {
-		const old = this.notes.get(key);
-		if (!old) return;
-		clearTimeout(old.timer);
-		this.notes.delete(key);
+	private clearRetry(run: Run): void {
+		if (run.retryTimer !== undefined) clearTimeout(run.retryTimer);
+		run.retryTimer = undefined;
 	}
 
 	private async voiceFor(url: string): Promise<string> {
@@ -477,6 +504,7 @@ export class SpeakPlayer extends EventTarget {
 			const run = this.run;
 			if (!run) return;
 			this.switching = false;
+			run.retries = 0;
 			if (this.startedPart !== this.part) {
 				this.startedPart = this.part;
 				this.trace.played.push(this.part);
@@ -485,7 +513,7 @@ export class SpeakPlayer extends EventTarget {
 			this.setPhase("playing");
 		});
 		audio.addEventListener("pause", () => {
-			if (!this.run || this.switching || audio.ended) return;
+			if (!this.run || this.switching || audio.ended || this.phase === "error") return;
 			this.setPhase("paused");
 		});
 		audio.addEventListener("ended", () => {
@@ -570,30 +598,56 @@ export class SpeakPlayer extends EventTarget {
 		else this.setPhase("paused");
 	}
 
+	/**
+	 * Something went wrong: the run stays open in phase "error" (the bar stays up), at the position it reached, and
+	 * waits for Try again. When speak gave no answer at all, it tries again by itself (RETRY_DELAYS_MS).
+	 */
 	private fail(run: Run, err: unknown): void {
 		if (this.run !== run) return; // stopped, or another message started
 		const e = err instanceof SpeakError ? err : new SpeakError(0, "error", err instanceof Error ? err.name : "error");
 		console.warn("[speak] failed:", e.status, e.kind, e.message);
-		this.stop();
+		this.pendingSeek = this.loadedPart === this.part && this.audio ? this.audio.currentTime : this.pendingSeek;
+		this.switchSeq++; // an older chunk switch still waiting gives way
+		this.switching = false;
+		this.srcPart = -1;
+		this.loadedPart = -1;
+		this.startedPart = -1;
+		this.audio?.pause();
+		run.failed.clear(); // Try again asks speak again
+		run.pumping = false;
+		this.clearRetry(run);
+		const auto = e.kind === "offline" && run.retries < RETRY_DELAYS_MS.length;
+		const base = e.message === "autoplay blocked" ? "click play (autoplay blocked)" : errorNote(e);
+		run.error = auto ? `${base} · trying again` : base;
 		this.trace.lastError = `${e.status} ${e.kind}: ${e.message}`;
-		this.showNote(
-			run.key,
-			e.message === "autoplay blocked" ? "click again to play (autoplay blocked)" : errorNote(e),
-		);
+		this.trace.lastNote = run.error;
+		if (auto) {
+			const delay = RETRY_DELAYS_MS[run.retries] ?? 0;
+			run.retries++;
+			run.retryTimer = setTimeout(() => {
+				run.retryTimer = undefined;
+				if (this.run === run && this.phase === "error") this.retry();
+			}, delay);
+		}
+		this.setPhase("error");
 	}
 
-	private async start(text: string, key: string): Promise<void> {
+	/** retries: carried over when an automatic retry has to start over (the voice list failed). */
+	private async start(text: string, key: string, retries = 0): Promise<void> {
 		this.stop();
 		const run: Run = {
 			id: ++this.runSeq,
 			key,
+			text,
 			failed: new Map(),
 			src: undefined,
 			playedAny: false,
 			pumping: false,
+			error: undefined,
+			retries,
+			retryTimer: undefined,
 		};
 		this.run = run;
-		this.clearNote(key);
 		this.trace = { chunkIndex: -1, chunkCount: 0, played: [], fetched: [], lastNote: null, lastError: null };
 		this.part = 0;
 		this.pendingSeek = 0;

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Read aloud: a failure no longer closes the player bar** (2026-11-29; Tom: "The playback bar appears, spins for a bit, the disappears. Even if for some reason the audio generation fails, why does the playback bar suddenly go. I didn't tell it to go!").
+  - Cause: every failure called `stop()`, which closed the run and with it the bar; the only trace was a note next to the 🔊 button for 10 s. Tom's 19:24 UTC click failed because his laptop's tunnel to the M4 dropped for ~2.5 min: speak rendered the chunk (speak-engine.log 19:24:53) but the reply never arrived.
+  - Now a failure leaves the player open in a new phase `error` at the position it reached: the bar's play button becomes Try again (↻), a second row says what went wrong with a Try again button, and the note next to the 🔊 lasts as long as the error. Play, a seek or the message's own button also try again.
+  - When speak did not answer at all (dropped connection, timeout, 503) the player tries again by itself after 3 s, 10 s and 30 s ("· trying again"), then waits for Tom. Other errors (502, 413, autoplay blocked, media error) wait for Tom.
+  - Only Tom closes the bar: X, the message's button while playing, another message, a chat switch; or the message reaching its end.
+  - Tests: `test:speak:extension` step 7 (502: bar stays, no automatic retry, Try again asks again, X closes bar and note; dropped connection: bar stays, one retry after 3 s plays once speak answers, end of message closes the bar). Screenshots `tests/.out/speak-bar-error*.png` (520 and 360 px).
+
 ### Added
 
 - **Code blocks: line numbers; the running card's command highlighted** (1.0.304, 2026-11-21; Tom: "Can we have things like syntax highlighting and things like line numbers in sitegeist code blocks?").

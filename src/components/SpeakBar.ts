@@ -1,7 +1,7 @@
 import { icon } from "@mariozechner/mini-lit";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { customElement, state } from "lit/decorators.js";
-import { LoaderCircle, Pause, Play, RotateCcw, RotateCw, X } from "lucide";
+import { LoaderCircle, Pause, Play, RefreshCw, RotateCcw, RotateCw, X } from "lucide";
 import { speakPlayer } from "../speak/speak.js";
 import { saveSpeakSettings } from "../speak/speak-settings.js";
 import { clock, SPEAK_RATES } from "../speak/timeline.js";
@@ -16,7 +16,8 @@ const BUTTON =
  * in the youtube extension: scrollable position, ability to adjust playback speed and so on"). It sits under the
  * panel's header while an answer is being read, so the controls stay reachable however far the chat is scrolled:
  * play/pause, back/forward 10 s, a draggable position over the whole answer, time, speed menu (remembered), close.
- * Renders nothing while the player is idle. Light DOM, so the panel's Tailwind classes apply.
+ * Renders nothing while the player is idle. A failure keeps the bar (Tom, 2026-11-29: "I didn't tell it to go!"): the
+ * play button becomes Try again and a second row says what went wrong. Light DOM, so the panel's Tailwind classes apply.
  */
 @customElement("sg-speak-bar")
 export class SpeakBar extends LitElement {
@@ -88,15 +89,23 @@ export class SpeakBar extends LitElement {
 		const buffered = Math.min(p.buffered, total);
 		const bufferedPct = Math.round((buffered / total) * 1000) / 10;
 		const playLabel =
-			p.phase === "paused" ? "Play" : p.phase === "loading" ? "Rendering audio… click to pause" : "Pause";
+			p.phase === "error"
+				? "Try again"
+				: p.phase === "paused"
+					? "Play"
+					: p.phase === "loading"
+						? "Rendering audio… click to pause"
+						: "Pause";
 		const playGlyph =
-			p.phase === "paused"
-				? icon(Play, "sm")
-				: p.phase === "loading"
-					? icon(LoaderCircle, "sm", "animate-spin")
-					: icon(Pause, "sm");
+			p.phase === "error"
+				? icon(RefreshCw, "sm")
+				: p.phase === "paused"
+					? icon(Play, "sm")
+					: p.phase === "loading"
+						? icon(LoaderCircle, "sm", "animate-spin")
+						: icon(Pause, "sm");
 		return html`<div
-			class="sg-speak-bar flex items-center gap-1 px-2 py-1 border-b border-border bg-background text-xs text-foreground"
+			class="sg-speak-bar border-b border-border bg-background text-xs text-foreground"
 			role="group"
 			aria-label="Read aloud player"
 			data-phase=${p.phase}
@@ -106,7 +115,7 @@ export class SpeakBar extends LitElement {
 					this.menuOpen = false;
 				}
 			}}
-		>
+		><div class="flex items-center gap-1 px-2 py-1">
 			<button type="button" class="sg-speak-play ${BUTTON}" title=${playLabel} aria-label=${playLabel} @click=${() => speakPlayer.togglePause()}>
 				${playGlyph}
 			</button>
@@ -192,7 +201,20 @@ export class SpeakBar extends LitElement {
 			<button type="button" class="sg-speak-close ${BUTTON}" title="Stop reading" aria-label="Stop reading" @click=${() => speakPlayer.stop()}>
 				${icon(X, "sm")}
 			</button>
-		</div>`;
+		</div>${
+			p.phase === "error"
+				? html`<div class="sg-speak-error flex items-center gap-2 px-3 pb-1.5" role="status">
+						<span class="sg-speak-error-text min-w-0 flex-1 text-destructive">${p.note ?? "audio failed"}</span>
+						<button
+							type="button"
+							class="sg-speak-retry shrink-0 rounded-md border border-border px-2 py-0.5 hover:bg-accent"
+							@click=${() => speakPlayer.retry()}
+						>
+							Try again
+						</button>
+					</div>`
+				: nothing
+		}</div>`;
 	}
 }
 

@@ -4,8 +4,9 @@
  * Checks: 🔊 on each answer (tooltip names Fish Audio); click -> spinner while chunk 1 renders -> playing, the audio's
  * currentTime advances; the later chunks are requested while the first one plays, one request at a time; all chunks play in order and the
  * requests are exactly chunkMarkdown(message) in order; replay comes from memory (no request); click while playing
- * stops; with speak returning 503 the button shows "speak is offline (M4 asleep?)" after one request (no retry);
- * Settings → Read aloud switches the buttons off. Player state comes from the panel's sitegeist_speak diagnostic over
+ * stops; failures keep the player bar (Tom, 2026-11-29: "I didn't tell it to go!"): a dropped connection shows
+ * "speak is offline (M4 asleep?) · trying again" in the bar and retries by itself 3 s later, and plays once speak
+ * answers; a 502 shows "speak error 502" with no automatic retry, Try again plays, X closes bar and note; Settings → Read aloud switches the buttons off. Player state comes from the panel's sitegeist_speak diagnostic over
  * the relay socket, the path main-pi uses in Tom's real browser. Screenshots of each button state in tests/.out/.
  *
  * Player bar (Tom, 2026-11-09): while an answer is read, a bar under the header has pause/resume, back/forward 10 s,
@@ -93,7 +94,12 @@ interface SpeechRequest {
 async function startStandInSpeak() {
 	const mp3 = tone(CLIP_SECONDS);
 	const speech: SpeechRequest[] = [];
-	const state = { mode: "ok" as "ok" | "offline", firstDelayMs: 1500, inFlight: 0, maxInFlight: 0 };
+	const state = {
+		mode: "ok" as "ok" | "offline" | "drop" | "error502",
+		firstDelayMs: 1500,
+		inFlight: 0,
+		maxInFlight: 0,
+	};
 	const server = createServer((req, res) => {
 		let body = "";
 		req.on("data", (c: Buffer) => {
@@ -123,6 +129,11 @@ async function startStandInSpeak() {
 			speech.push({ input: String(r.input), voice: String(r.voice), at: Date.now() });
 			if (state.mode === "offline")
 				return json(503, { error: { message: "engine unavailable", type: "engine_unavailable" } });
+			if (state.mode === "error502") return json(502, { error: { message: "bad gateway", type: "bad_gateway" } });
+			if (state.mode === "drop") {
+				req.socket.destroy(); // the link drops mid-request, as on 2026-11-29 (Tom's tunnel)
+				return;
+			}
 			const delay = speech.length === 1 ? state.firstDelayMs : 250;
 			state.inFlight++;
 			state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
@@ -189,6 +200,7 @@ interface Status {
 	playbackRate: number;
 	lastNote: string | null;
 	buttons: number;
+	events: string[];
 }
 
 /** Shot of one message's footer row (usage + copy + 🔊 + note), with a margin. */
@@ -573,16 +585,106 @@ test(
 			);
 			assert.equal(await bar.count(), 0);
 
-			// 7. speak offline (503): a short note, one request, no retry
-			speak.state.mode = "offline";
-			const offlineBefore = speak.speech.length;
+			// 7a. a 502 (speak answered with an error): the bar stays and says why, no automatic retry; Try again asks
+			// again; X closes the bar and the note. The short answer was never played, so nothing is in memory.
+			speak.state.mode = "error502";
+			const before502 = speak.speech.length;
 			await page.locator("sg-speak-button button.sg-speak").nth(1).click();
-			await page.waitForSelector("sg-speak-button .sg-speak-note", { timeout: 5_000 });
-			assert.equal(await page.textContent("sg-speak-button .sg-speak-note"), "speak is offline (M4 asleep?)");
-			await footerShot(page, 1, "speak-offline.png");
-			await new Promise((r) => setTimeout(r, 1_500));
-			assert.equal(speak.speech.length - offlineBefore, 1, "one request, no retry");
-			assert.equal((await status()).lastNote, "speak is offline (M4 asleep?)");
+			const e502 = await until(
+				() => status(),
+				(s) => s.phase === "error",
+				5_000,
+				"error phase after a 502",
+			);
+			assert.equal(e502.lastNote, "speak error 502");
+			assert.equal(await bar.count(), 1, "the bar stays after a failure");
+			assert.equal(await page.getAttribute(".sg-speak-bar", "data-phase"), "error");
+			assert.equal((await page.textContent(".sg-speak-error-text"))?.trim(), "speak error 502");
+			assert.equal(await page.getAttribute(".sg-speak-play", "title"), "Try again");
+			assert.equal((await page.textContent("sg-speak-button .sg-speak-note"))?.trim(), "speak error 502");
+			assert.equal((await phases(page))[1], "error");
+			await new Promise((r) => setTimeout(r, 4_000));
+			assert.equal(speak.speech.length - before502, 1, "no automatic retry after a 502");
+			assert.equal(await bar.count(), 1, "bar still there 4 s after the failure");
+			await page.click(".sg-speak-retry");
+			await until(
+				() => Promise.resolve(speak.speech.length - before502),
+				(n) => n === 2,
+				3_000,
+				"Try again asks speak again",
+			);
+			await until(
+				() => status(),
+				(s) => s.phase === "error",
+				3_000,
+				"error again (still 502)",
+			);
+			assert.equal(await bar.count(), 1);
+			await page.click(".sg-speak-close");
+			await until(
+				() => status(),
+				(s) => s.phase === "idle",
+				3_000,
+				"X closes",
+			);
+			assert.equal(await bar.count(), 0, "X closes the bar");
+			assert.equal(await page.locator("sg-speak-button .sg-speak-note").count(), 0, "and the note");
+
+			// 7b. the link drops mid-request (2026-11-29): the bar stays, "trying again", one retry after 3 s that plays
+			speak.state.mode = "drop";
+			const dropBefore = speak.speech.length;
+			await page.locator("sg-speak-button button.sg-speak").nth(1).click();
+			const dropped = await until(
+				() => status(),
+				(s) => s.phase === "error",
+				5_000,
+				"error phase after the drop",
+			);
+			// counted from here: Chrome itself resends a POST once when a reused connection is cut, so the stand-in may
+			// have seen more than one request for the first try
+			const atError = speak.speech.length;
+			const errorAt = Date.now();
+			const note = "speak is offline (M4 asleep?) · trying again";
+			assert.equal(dropped.lastNote, note);
+			assert.equal(await bar.count(), 1, "the bar stays after the drop");
+			assert.equal((await page.textContent(".sg-speak-error-text"))?.trim(), note);
+			assert.equal((await page.textContent("sg-speak-button .sg-speak-note"))?.trim(), note);
+			await page.screenshot({
+				path: join(out, "speak-bar-error.png"),
+				clip: { x: 0, y: 0, width: 520, height: 160 },
+			});
+			await page.setViewportSize({ width: 360, height: 900 });
+			await page.screenshot({
+				path: join(out, "speak-bar-error-360.png"),
+				clip: { x: 0, y: 0, width: 360, height: 160 },
+			});
+			await page.setViewportSize({ width: 520, height: 900 });
+			await new Promise((r) => setTimeout(r, Math.max(0, errorAt + 2_000 - Date.now())));
+			assert.equal(speak.speech.length, atError, "no retry before 3 s");
+			assert.equal(await bar.count(), 1, "bar still there 2 s later");
+			speak.state.mode = "ok";
+			await until(
+				() => status(),
+				(s) => s.phase === "playing",
+				6_000,
+				"the automatic retry plays once speak answers",
+			);
+			assert.ok(
+				speak.speech.length > atError && speak.speech.length - dropBefore <= 4,
+				"the automatic retry asked again",
+			);
+			assert.equal(await page.locator("sg-speak-button .sg-speak-note").count(), 0, "note gone once playing");
+			assert.equal(await page.locator(".sg-speak-error").count(), 0, "error row gone once playing");
+			await until(
+				() => status(),
+				(s) => s.phase === "idle",
+				10_000,
+				"short answer played to the end",
+			);
+			assert.equal(await bar.count(), 0, "the end of the message still closes the bar");
+
+			// 7c. speak offline (503) on the Settings test below needs the offline mode
+			speak.state.mode = "offline";
 
 			// 8. Settings → Read aloud: URL shown, switch off hides the buttons
 			await page.click('button[title="Settings"]');
