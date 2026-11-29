@@ -5,8 +5,8 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { primeToolSubtitleText, primeToolTitle } from "../src/prime/tool-summary.ts";
 import { agentIdFromSessionId, harnessFromSessionId } from "../src/prime/constants.ts";
+import { primeToolSubtitleText, primeToolTitle } from "../src/prime/tool-summary.ts";
 
 test("titles say what the tool is doing, like the Browser agent's rows", () => {
 	assert.equal(primeToolTitle("browser_page", { tabId: 121, links: false }), "Reading the page · tab 121");
@@ -119,6 +119,18 @@ test("pi harness tools and duo's mode tools get readable titles (2026-11-15)", (
 	assert.equal(primeToolTitle("handoff", { brief: "x" }), "Switching mode");
 	assert.equal(primeToolTitle("decide", { question: "Which one?\nmore" }), "Deciding in planning mode · Which one?");
 	assert.equal(primeToolTitle("stay_in_planning", {}), "Your next message starts in planning mode");
+});
+
+test("full: the tool card gets the whole title and output line (Tom, 2026-11-29)", () => {
+	const cmd = `cd /workspace/outputs/gpt-from-scratch/reference && export UV_CACHE_DIR=${"x".repeat(100)}`;
+	assert.ok(primeToolTitle("bash", { command: cmd }).endsWith("…"));
+	assert.equal(primeToolTitle("bash", { command: `${cmd}\nnext` }, { full: true }), `Shell · ${cmd}`);
+	// cutting comes back after a full call
+	assert.ok(primeToolTitle("bash", { command: cmd }).length <= 80);
+	const line = `/workspace/.venv/lib/python3.13/site-packages/torch/_subclasses/functional_tensor.py ${"y".repeat(200)}`;
+	assert.equal(primeToolSubtitleText([{ type: "text", text: line }]).length, 140);
+	assert.equal(primeToolSubtitleText([{ type: "text", text: line }], "bash", { full: true }), line);
+	assert.equal(primeToolSubtitleText([{ type: "text", text: "z".repeat(5000) }], "bash", { full: true }).length, 2000);
 });
 
 test("session ids: pi chats have pi- before the hex; the agent comes first", () => {

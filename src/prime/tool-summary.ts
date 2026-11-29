@@ -6,7 +6,9 @@
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const cut = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** >0 while primeToolTitle(…, { full: true }) runs: cut() keeps the whole text (synchronous, so no interleaving). */
+let fullDepth = 0;
+const cut = (s: string, n: number): string => (fullDepth === 0 && s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const firstLine = (s: string): string =>
 	s
 		.split("\n")
@@ -24,8 +26,22 @@ const hostPath = (u: string): string => {
 const tab = (a: Record<string, unknown>): string => (num(a.tabId) !== undefined ? ` · tab ${num(a.tabId)}` : "");
 const quoted = (s: string, n = 50): string => `"${cut(s, n)}"`;
 
-/** Title text for the header: what the tool is doing, in the Browser agent's style ("Reading the Reddit thread"). */
-export function primeToolTitle(name: string, params: unknown): string {
+/**
+ * Title text for the header: what the tool is doing, in the Browser agent's style ("Reading the Reddit thread").
+ * Cut to fit one line, unless `full` (the tool card, which wraps: Tom, 2026-11-29, "make these expanded blocks wrap
+ * so I can see all the text").
+ */
+export function primeToolTitle(name: string, params: unknown, opts?: { full?: boolean }): string {
+	if (!opts?.full) return titleText(name, params);
+	fullDepth++;
+	try {
+		return titleText(name, params);
+	} finally {
+		fullDepth--;
+	}
+}
+
+function titleText(name: string, params: unknown): string {
 	const a: Record<string, unknown> = isRecord(params) ? params : {};
 	switch (name) {
 		case "browser_page": {
@@ -153,7 +169,11 @@ export function primeToolTitle(name: string, params: unknown): string {
  * The line under the title: the first non-empty output line, cut to fit; "image" when the result is only an image.
  * browser_tabs answers with a table, so its summary line ("Showing 3; 3 of 14 open tabs match …") is used instead.
  */
-export function primeToolSubtitleText(parts: ReadonlyArray<{ type: string; text?: string }>, name?: string): string {
+export function primeToolSubtitleText(
+	parts: ReadonlyArray<{ type: string; text?: string }>,
+	name?: string,
+	opts?: { full?: boolean },
+): string {
 	const text = parts
 		.filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
 		.map((c) => c.text)
@@ -166,7 +186,8 @@ export function primeToolSubtitleText(parts: ReadonlyArray<{ type: string; text?
 	if (name === "browser_tabs")
 		line = lines.find((l) => /^(Showing |No tabs match|id\t)/.test(l) && !l.startsWith("id\t")) ?? line;
 	if (line === "" && parts.some((c) => c.type === "image")) return "image";
-	return cut(line, 140);
+	// full: the card wraps the line; still capped, a one-line JSON answer can be megabytes
+	return cut(line, opts?.full ? 2000 : 140);
 }
 
 export { cut, firstLine, isRecord, str };

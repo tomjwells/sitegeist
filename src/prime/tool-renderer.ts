@@ -88,7 +88,7 @@ function imagesOf(result: ToolResultMessage<unknown>): TemplateResult[] {
 
 /** The one line shown under the title when a result exists: the first line of the output (errors in red). */
 export function primeToolSubtitle(result: ToolResultMessage<unknown>, name?: string): string {
-	return primeToolSubtitleText(result.content, name);
+	return primeToolSubtitleText(result.content, name, { full: true });
 }
 
 export function renderPrimeTool(
@@ -99,7 +99,10 @@ export function renderPrimeTool(
 ): ToolRenderResult {
 	const state = result ? (result.isError ? "error" : "complete") : isStreaming ? "inprogress" : "complete";
 	const icon = iconFor(name);
-	const title = primeToolTitle(name, params);
+	// Title and output line in full, wrapped (Tom, 2026-11-29: "Can we make these expanded blocks wrap so I can see all
+	// the text? I cant go past functional_ten…"). overflow-wrap:anywhere breaks long paths that have no spaces.
+	const title = primeToolTitle(name, params, { full: true });
+	const titleEl = html`<span class="sg-tool-title min-w-0" style="overflow-wrap:anywhere">${title}</span>`;
 	const contentRef = createRef<HTMLDivElement>();
 	const chevronRef = createRef<HTMLSpanElement>();
 	const subtitle = result ? primeToolSubtitle(result, name) : "";
@@ -108,10 +111,10 @@ export function renderPrimeTool(
 	return {
 		content: html`
 			<div>
-				${renderCollapsibleHeader(state, icon, title, contentRef, chevronRef, false)}
+				${renderCollapsibleHeader(state, icon, titleEl, contentRef, chevronRef, false)}
 				${
 					subtitle
-						? html`<div class="text-xs mt-1 truncate ${failed ? "text-destructive" : "text-muted-foreground"}" title=${subtitle}>${subtitle}</div>`
+						? html`<div class="sg-tool-subtitle text-xs mt-1 ${failed ? "text-destructive" : "text-muted-foreground"}" style="overflow-wrap:anywhere">${subtitle}</div>`
 						: ""
 				}
 				<div ${ref(contentRef)} class="max-h-0 overflow-hidden transition-all duration-300 space-y-3">

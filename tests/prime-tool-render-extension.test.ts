@@ -34,6 +34,10 @@ const meta = {
 	},
 	stopReason: "toolUse",
 };
+const BASH_CMD =
+	"cd /workspace/outputs/gpt-from-scratch/reference && export UV_CACHE_DIR=/workspace/.cache/uv && uv run python train.py --steps 2000";
+const BASH_OUT =
+	"/workspace/outputs/gpt-from-scratch/reference/.venv/lib/python3.13/site-packages/torch/_subclasses/functional_tensor.py:279: UserWarning: Failed to initialize NumPy";
 const t0 = Date.parse("2026-11-02T20:57:51.000Z");
 const call = (id: string, name: string, args: Record<string, unknown>, at: number) => ({
 	role: "assistant",
@@ -96,6 +100,9 @@ const history = [
 	),
 	call("c6", "ipython", { code: "import json\nh = await bash('ls ~/cv')\nprint(h.output)" }, 107_000),
 	result("c6", "ipython", "cv-2026.pdf\ncv-2026.tex\n", 107_300),
+	// Tom, 2026-11-29 (photo): "I cant go past functional_ten…" - a long command and a long first output line
+	call("c7", "bash", { command: BASH_CMD }, 108_000),
+	result("c7", "bash", `${BASH_OUT}\n  warnings.warn(\n`, 109_000),
 	{
 		role: "assistant",
 		content: [{ type: "text", text: "Your profile is readable now. Three changes I would make: …" }],
@@ -139,6 +146,7 @@ interface ToolView {
 	unfoldedInputs: number;
 	rawToolCallWords: number;
 	pageText: string;
+	overflowing: number;
 }
 
 function toolView(page: Page): Promise<ToolView> {
@@ -154,9 +162,11 @@ function toolView(page: Page): Promise<ToolView> {
 			const fold = c.querySelector(".overflow-hidden.transition-all") as HTMLElement | null;
 			return fold !== null && fold.clientHeight > 0;
 		}).length;
+		// any card wider than its message column = text running off the side instead of wrapping
+		const overflowing = cards.filter((c) => c.scrollWidth > c.clientWidth + 1).length;
 		const pageText = document.body.innerText;
 		const rawToolCallWords = (pageText.match(/\bTool Call\b/g) ?? []).length;
-		return { headers, subtitles, openBodies, unfoldedInputs, rawToolCallWords, pageText };
+		return { headers, subtitles, openBodies, unfoldedInputs, rawToolCallWords, pageText, overflowing };
 	});
 }
 
@@ -212,9 +222,9 @@ test(
 			);
 			const v = await until(
 				() => toolView(page),
-				(x) => x.headers.length >= 6,
+				(x) => x.headers.length >= 7,
 				30_000,
-				"six tool cards rendered",
+				"seven tool cards rendered",
 			);
 			await mkdir(join(root, "tests/.out"), { recursive: true });
 			await page.screenshot({ path: join(root, "tests/.out/prime-tool-render.png"), fullPage: true });
@@ -223,11 +233,15 @@ test(
 			assert.deepEqual(v.headers, [
 				"Reading the page · tab 121",
 				"Reading the page · tab 121 · main · text",
-				"Running JavaScript in the page · tab 121 · const main = document.querySelector('main') || document.bod…",
+				"Running JavaScript in the page · tab 121 · const main = document.querySelector('main') || document.body;",
 				'Finding tabs matching "linkedin"',
 				"Reading the page · tab 60",
 				"Python · import json",
+				`Shell · ${BASH_CMD}`,
 			]);
+			// the card shows the whole title and output line, wrapped inside the column
+			assert.equal(v.subtitles[6], BASH_OUT);
+			assert.equal(v.overflowing, 0, "no card is wider than the chat column");
 			assert.equal(v.subtitles[0], TIMEOUT);
 			assert.equal(v.subtitles[3], 'Showing 1; 1 of 14 open tabs match "linkedin".');
 			assert.equal(v.subtitles[4], "Tomos Wells | LinkedIn — https://www.linkedin.com/in/tomos-wells/");
