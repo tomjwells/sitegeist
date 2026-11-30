@@ -310,7 +310,14 @@ export async function startStandInRelay(
 			res.end(image.bytes);
 		} else if (url.split("?")[0] === `${session}/turn` && req.method === "GET") {
 			turnState.requests++;
-			res.end(JSON.stringify({ ok: true, sessionId, turn: turnState.turn ?? { state: "idle", at: Date.now(), note: "" }, watching: false }));
+			res.end(
+				JSON.stringify({
+					ok: true,
+					sessionId,
+					turn: turnState.turn ?? { state: "idle", at: Date.now(), note: "" },
+					watching: false,
+				}),
+			);
 		} else if (url.split("?")[0] === session && req.method === "GET") {
 			hydrateQueries.push(url.split("?")[1] ?? "");
 			res.end(
@@ -643,6 +650,16 @@ export function seededPrimeSession(id: string, title: string) {
  * Error back as `{}`, so the error was lost. Run against the page the tools work on (the stand-in /article).
  */
 export async function assertDownloadsAndPageErrors(relay: Pick<StandInRelay, "call">): Promise<void> {
+	const rejects0 = async (tool: string, args: Record<string, unknown>): Promise<void> => {
+		try {
+			await relay.call(tool, args); // Chrome: no Xray wrappers, the loop just works
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			if (!/toBase64/.test(msg) || !/world: 'main'/.test(msg))
+				throw new Error(`isolated-world Permission denied lost its hint: ${msg}`);
+			console.log("isolated-world error with hint: " + msg.slice(0, 160));
+		}
+	};
 	const dl = async (args: Record<string, unknown>) => {
 		const r = await relay.call("browser_download", args);
 		const d = isRecord(r) && isRecord(r.details) ? r.details : {};
@@ -657,6 +674,21 @@ export async function assertDownloadsAndPageErrors(relay: Pick<StandInRelay, "ca
 	const str = await dl({ code: "return '<p>é ✓</p>'" });
 	if (str.bytes !== 13 || str.text !== "<p>é ✓</p>")
 		throw new Error(`isolated string (UTF-8): ${JSON.stringify(str)}`);
+	// quantcoach d7e22f99 (2026-11-30): the agent's own base64 loop, word for word, in the isolated world. It must fail
+	// with a message that names the fix, and the built-in toBase64() must do the same job without failing.
+	await rejects0("browser_download", {
+		code: "const buf = new Uint8Array(await (await fetch('/article')).arrayBuffer()); let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000)); return JSON.stringify({ b64: btoa(s) });",
+	});
+	const multi = await dl({
+		code: "const out = {}; for (const p of ['/article', '/other']) { const r = await fetch(p); out[p] = { status: r.status, b64: await toBase64(await r.arrayBuffer()) }; } return JSON.stringify(out);",
+	});
+	const parsedMulti = JSON.parse(multi.text) as Record<string, { status: number; b64: string }>; // the line above returns exactly this shape
+	if (
+		!Buffer.from(parsedMulti["/other"]?.b64 ?? "", "base64")
+			.toString("utf8")
+			.includes("OTHER")
+	)
+		throw new Error(`toBase64 in the isolated world: ${multi.text.slice(0, 300)}`);
 	const viaUrl = await dl({ url: "/article" });
 	if (!viaUrl.text.includes("ARTICLE")) throw new Error(`url fetch: ${JSON.stringify(viaUrl).slice(0, 300)}`);
 	const main = await dl({ code: "return { mime: 'text/plain', base64: btoa('main') }", world: "main" });

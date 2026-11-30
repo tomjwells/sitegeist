@@ -11,6 +11,7 @@ import { CUSTOM_INSTRUCTIONS_UPDATED_SETTING, pushInstructions } from "../sync.j
 import { AskUserWhichElementTool } from "../tools/ask-user-which-element.js";
 import { skillTool } from "../tools/skill.js";
 import { fitSize, MODEL_IMAGE_MAX_SIDE } from "../utils/image-size.js";
+import { fetchPdfText } from "../utils/pdf-text.js";
 import {
 	captureTabPng,
 	isBesidePanel,
@@ -23,7 +24,6 @@ import {
 } from "../utils/target-tab.js";
 import type { Json } from "./prime-client.js";
 import { isJson } from "./prime-client.js";
-import { fetchPdfText } from "../utils/pdf-text.js";
 
 type TextBlock = { type: "text"; text: string };
 type ImageBlock = { type: "image"; data: string; mimeType: string };
@@ -366,7 +366,15 @@ async function readPage(args: Json, windowId: number): Promise<BrowserToolResult
 		: full;
 	return {
 		content: [{ type: "text", text: `${tab.title ?? ""} — ${tab.url ?? ""}\n\n${pdfNote}${body}` }],
-		details: { tabId: id, url: tab.url, title: tab.title, mode, chars: full.length, truncated, ...(pdfNote ? { pdf: true } : {}) },
+		details: {
+			tabId: id,
+			url: tab.url,
+			title: tab.title,
+			mode,
+			chars: full.length,
+			truncated,
+			...(pdfNote ? { pdf: true } : {}),
+		},
 	};
 }
 
@@ -393,6 +401,10 @@ function wrapEval(code: string, skillLibrary: string, key: string): string {
 		const setTimeout = (fn, ms, ...a) => { const t = window.setTimeout(fn, ms, ...a); __c.timers.add(t); return t; };
 		const sleep = (ms) => new Promise((res, rej) => { if (__c.cancelled) return rej(new Error("cancelled")); const t = window.setTimeout(() => { __c.timers.delete(t); res(); }, ms); __c.timers.add(t); });
 		const signal = { get aborted() { return __c.cancelled; } };
+		// toBase64(x): base64 of a Blob, Response, ArrayBuffer, typed array or string, safe in both worlds. Hand-rolled
+		// String.fromCharCode.apply(null, bytes.subarray(...)) fails in Firefox / Zen's isolated world (quantcoach
+		// d7e22f99, 2026-11-30): subarray() reads .constructor of a page-compartment array and Firefox refuses.
+		const toBase64 = async (x) => { const b = x instanceof Blob ? x : x instanceof Response ? await x.blob() : new Blob([x]); const u = String(await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error || new Error("FileReader failed")); fr.readAsDataURL(b); })); return u.slice(u.indexOf(",") + 1); };
 		try {
 			${skillLibrary}
 			const __r = await (async () => { ${code}\n })();
@@ -401,6 +413,8 @@ function wrapEval(code: string, skillLibrary: string, key: string): string {
 			// Return the error as a tagged string, not a throw: Firefox / Zen hands a thrown Error back as {} (message
 			// lost) and Chrome drops a thrown string, so neither browser's error channel carries it reliably.
 			let __m; try { __m = __e && typeof __e.message === "string" ? (__e.name || "Error") + ": " + __e.message : String(__e); } catch { __m = "page script error"; }
+			// Firefox / Zen isolated world: say what usually causes it and how to avoid it (the bare error names no fix).
+			if (/Permission denied to access property/.test(__m)) __m += " [Firefox blocked a page object inside the isolated world. Usual cause: typed-array methods (subarray, slice, map, String.fromCharCode.apply) on bytes from fetch. Use the built-in toBase64(blobOrBufferOrResponse), or new TextDecoder().decode(buf), or return the Response/Blob/ArrayBuffer itself; or pass world: 'main'.]";
 			return ${JSON.stringify(PAGE_ERROR_TAG)} + __m;
 		} finally { delete window.__sgEvalCancel[${key}]; }
 	})()`;
