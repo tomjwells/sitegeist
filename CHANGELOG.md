@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- **Big attachments to a host agent no longer fail as a bare "non-JSON response (502)"** (2026-12-06; Cassian Vale request 0469639e: Tom's five ~15 MiB iPhone photos in the IBKR chat were all lost, while two the turn before had saved).
+  - Cause: the tjw-private Traefik gateway reads each request body within 60 s (Traefik v3 default `readTimeout`). Five ~21 MB base64 uploads sent at once could not finish in time; Traefik answered "Bad Gateway" at exactly 60.000 s and the relay never saw them. Fixed on the gateway: `readTimeout=900s` on `websecure` (Komodo stack `tjw-private-pangolin-router`).
+  - The panel gave each upload 90 s while all files share the link. Now each upload of a batch gets 90 s plus 1 s per 100 KB of the whole batch, at most 15 min (`src/prime/upload-limits.ts`); five 15 MiB photos get 877 s.
+  - A non-JSON reply now says the gateway answered and quotes it, e.g. `the gateway in front of the relay answered 502 "Bad Gateway" (the relay never replied)`.
+  - Tests: `test:attachments` (6).
 - **Read aloud: a failure no longer closes the player bar** (2026-11-29; Tom: "The playback bar appears, spins for a bit, the disappears. Even if for some reason the audio generation fails, why does the playback bar suddenly go. I didn't tell it to go!").
   - Cause: every failure called `stop()`, which closed the run and with it the bar; the only trace was a note next to the 🔊 button for 10 s. Tom's 19:24 UTC click failed because his laptop's tunnel to the M4 dropped for ~2.5 min: speak rendered the chunk (speak-engine.log 19:24:53) but the reply never arrived.
   - Now a failure leaves the player open in a new phase `error` at the position it reached: the bar's play button becomes Try again (↻), a second row says what went wrong with a Try again button, and the note next to the 🔊 lasts as long as the error. Play, a seek or the message's own button also try again.

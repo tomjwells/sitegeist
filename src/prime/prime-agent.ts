@@ -1075,6 +1075,8 @@ export class PrimeRemoteAgent extends Agent {
 		fitByData: Map<string, ImageFit | undefined>,
 	): Promise<string> {
 		const turnId = `sg-${Date.now().toString(36)}`;
+		// All files go up at once and share the link, so each gets time for the whole batch.
+		const batchChars = attachments.reduce((n, a) => n + a.content.length, 0);
 		const shipped = await Promise.all(
 			attachments.map(async (a) => {
 				const fit = a.type === "image" ? fitByData.get(a.content) : undefined;
@@ -1094,7 +1096,7 @@ export class PrimeRemoteAgent extends Agent {
 						mime: a.mimeType,
 						dataBase64: a.content,
 						turnId,
-					});
+					}, batchChars);
 					return { ...base, path: stored.path };
 				} catch (err) {
 					console.warn("[prime] attachment upload failed", a.fileName, err);

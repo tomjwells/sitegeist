@@ -80,3 +80,23 @@ test("an image the model gets scaled down says so; the file is the full-size ori
 	// the transcript view still recognises the line
 	assert.equal(compactAttachmentsText(section, false), "\n\nAttached: shot.png (1072 KiB)");
 });
+
+test("upload timeout covers the whole batch, capped at the gateway's 15 min", async () => {
+	const { uploadTimeoutMs, UPLOAD_BASE_MS, UPLOAD_MAX_MS } = await import("../src/prime/upload-limits.ts");
+	assert.equal(uploadTimeoutMs(0), UPLOAD_BASE_MS);
+	// one 15 MiB photo (base64 ~21 M chars): 90 s + ~158 s
+	const one = Math.ceil((15 * 1024 * 1024) / 3) * 4;
+	assert.equal(uploadTimeoutMs(one), 90_000 + Math.ceil((one * 0.75) / 100_000) * 1000);
+	assert.ok(uploadTimeoutMs(one) > 200_000);
+	// five of them (the 2026-12-06 batch): 877 s, inside the cap
+	assert.equal(uploadTimeoutMs(one * 5), 877_000);
+	assert.equal(uploadTimeoutMs(one * 50), UPLOAD_MAX_MS);
+});
+
+test("a non-JSON reply is blamed on the gateway and quoted", async () => {
+	const { nonJsonError } = await import("../src/prime/upload-limits.ts");
+	const m = nonJsonError("POST", "/sessions/s1/files", 502, "Bad Gateway");
+	assert.match(m, /gateway in front of the relay answered 502 "Bad Gateway" \(the relay never replied\)/);
+	assert.doesNotMatch(nonJsonError("POST", "/x", 502, ""), /""/);
+	assert.ok(nonJsonError("GET", "/x", 504, "x".repeat(500)).length < 260);
+});

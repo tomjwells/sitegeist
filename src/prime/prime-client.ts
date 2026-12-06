@@ -9,6 +9,7 @@ import { type RemoteChat, remoteChatOf } from "./chat-list.js";
 import { type RemoteText, remoteTextOf } from "./chat-text.js";
 import type { PrimeHarness } from "./constants.js";
 import { type ImageRef, imageUrl } from "./image-refs.js";
+import { nonJsonError, uploadTimeoutMs } from "./upload-limits.js";
 
 export type Json = Record<string, unknown>;
 export const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -63,11 +64,12 @@ async function request(
 	const init: RequestInit = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
 	if (body) init.body = JSON.stringify(body);
 	const res = await fetch(`${base}${path}`, init);
+	const text = await res.text();
 	let parsed: unknown;
 	try {
-		parsed = await res.json();
+		parsed = JSON.parse(text);
 	} catch {
-		throw new Error(`prime relay ${method} ${path}: non-JSON response (${res.status})`);
+		throw new Error(nonJsonError(method, path, res.status, text));
 	}
 	if (!isJson(parsed)) throw new Error(`prime relay ${method} ${path}: unexpected body (${res.status})`);
 	if (!res.ok) {
@@ -328,8 +330,15 @@ export async function primeUploadFile(
 	agentId: string,
 	sessionId: string,
 	file: { filename: string; mime: string; dataBase64: string; turnId?: string },
+	batchBase64Chars: number = file.dataBase64.length,
 ): Promise<PrimeStoredFile> {
-	const r = await request(agentId, "POST", `/sessions/${encodeURIComponent(sessionId)}/files`, file);
+	const r = await request(
+		agentId,
+		"POST",
+		`/sessions/${encodeURIComponent(sessionId)}/files`,
+		file,
+		uploadTimeoutMs(batchBase64Chars),
+	);
 	if (r.ok !== true || typeof r.path !== "string") {
 		throw new Error(typeof r.error === "string" ? r.error : "prime relay: file upload returned no path");
 	}
