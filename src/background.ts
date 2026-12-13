@@ -12,6 +12,7 @@ import {
 	sidePanelWindow,
 	tabPanelOwner,
 } from "./utils/port.js";
+import { startSelfUpdate } from "./utils/self-update.js";
 
 // Called when Sitegeist icon is clicked - opens the (window-global) side panel.
 // Open by windowId, not tabId: the panel has no tab-specific options, and Edge treats a tabId-opened
@@ -416,3 +417,5 @@ function closeSidepanel(owner: PanelOwner, callCloseOnSidePanelAPI: boolean = tr
 		});
 	});
 }
+
+startSelfUpdate();

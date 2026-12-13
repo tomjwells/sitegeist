@@ -153,7 +153,8 @@ const piWebUiPatches = [
 			{
 				// the assistant message's time, for "running since about HH:MM" when the relay did not see the start
 				find: "							.toolCall=${chunk}\n",
-				replace: "							.toolCall=${chunk}\n							.sgMessageTime=${this.message.timestamp}\n",
+				replace:
+					"							.toolCall=${chunk}\n							.sgMessageTime=${this.message.timestamp}\n",
 			},
 			{
 				find: "        // Render content in the order it appears\n        const orderedParts = [];\n",
@@ -238,7 +239,8 @@ const piWebUiPatches = [
 				// queued messages shelved on top of the prompt box (src/components/QueueShelf.ts, Tom 2026-11-15), and above
 				// them the running-command line (src/components/RunStatus.ts, Tom 2026-11-15)
 				find: "						<message-editor\n",
-				replace: "						<sg-run-status></sg-run-status>\n						<sg-queue-shelf .messages=${state.messages}></sg-queue-shelf>\n						<message-editor\n",
+				replace:
+					"						<sg-run-status></sg-run-status>\n						<sg-queue-shelf .messages=${state.messages}></sg-queue-shelf>\n						<message-editor\n",
 			},
 			{
 				// bottom-left of the prompt box: build + session id (src/components/footer-info.ts)
@@ -400,6 +402,9 @@ function buildIdentity() {
 	const dirty = git(["status", "--porcelain", "--untracked-files=no"]).length > 0;
 	return { sha, dirty, builtAt: new Date().toISOString() };
 }
+// One identity per build: baked into the bundle (__SITEGEIST_BUILD__) and written to build-info.json, which an
+// unpacked Chrome/Edge install compares with the baked copy to notice that newer files were synced in (2026-11-07).
+const BUILD_IDENTITY = buildIdentity();
 
 const buildOptions = {
 	absWorkingDir: packageRoot,
@@ -419,7 +424,7 @@ const buildOptions = {
 	define: {
 		"process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? (isWatch ? "development" : "production")),
 		"process.env.TARGET_BROWSER": JSON.stringify(targetBrowser),
-		__SITEGEIST_BUILD__: JSON.stringify(buildIdentity()),
+		__SITEGEIST_BUILD__: JSON.stringify(BUILD_IDENTITY),
 		global: "globalThis",
 	},
 	inject: [join(packageRoot, "scripts/process-shim.js")],
@@ -487,6 +492,8 @@ const copyStatic = () => {
 	mkdirSync(pdfWorkerDestDir, { recursive: true });
 	const pdfWorkerDest = join(pdfWorkerDestDir, "pdf.worker.min.mjs");
 	copyFileSync(pdfWorkerSource, pdfWorkerDest);
+
+	writeFileSync(join(outDir, "build-info.json"), `${JSON.stringify(BUILD_IDENTITY)}\n`);
 
 	console.log(`Built for ${targetBrowser} in ${outDir}`);
 };

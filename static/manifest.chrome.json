@@ -47,7 +47,8 @@
 		"debugger",
 		"declarativeNetRequest",
 		"contextMenus",
-		"clipboardWrite"
+		"clipboardWrite",
+		"alarms"
 	],
 	"host_permissions": [
 		"<all_urls>",

@@ -14,4 +14,3 @@ export function joinTextItems(items: ReadonlyArray<{ str?: string; hasEOL?: bool
 	}
 	return out.replace(/[ \t]+\n/g, "\n").trim();
 }
-
