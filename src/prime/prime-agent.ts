@@ -14,6 +14,7 @@ import {
 } from "@mariozechner/pi-agent-core";
 import type { ImageContent, Model, TextContent } from "@mariozechner/pi-ai";
 import type { Attachment, UserMessageWithAttachments } from "@mariozechner/pi-web-ui";
+import { formatBytes, isLostRawFile, isRawFile, withoutBlob } from "../attachments/raw-files.js";
 import type { AutoResumeMessage } from "../messages/AutoResumeMessage.js";
 import type { DuoModeMessage } from "../messages/DuoModeMessage.js";
 import { fitImageForModel, type ImageFit } from "../utils/model-image.js";
@@ -44,6 +45,7 @@ import {
 	primeRpc,
 	primeTurn,
 	primeUploadFile,
+	primeUploadRaw,
 } from "./prime-client.js";
 import { runningTools } from "./running-tools.js";
 import {
@@ -940,7 +942,7 @@ export class PrimeRemoteAgent extends Agent {
 				// their paths (the model reads/uploads the file; no extracted-text dump).
 				const filesSection =
 					payload.attachments.length > 0
-						? await this.shipAttachments(sessionId, payload.attachments, fitByData)
+						? await this.shipAttachments(sessionId, payload.attachments, fitByData, id)
 						: "";
 				payload.outbound = [payload.context, payload.text, filesSection]
 					.filter((part) => part.trim().length > 0)
@@ -1058,7 +1060,9 @@ export class PrimeRemoteAgent extends Agent {
 			role: "user",
 			content: blocks,
 			timestamp,
-			...(attachments.length > 0 ? { attachments } : {}),
+			// The bubble's tiles never hold a raw file's File: the chat's copy is stored (IndexedDB), the File stays in
+			// sendPayloads for this panel's life.
+			...(attachments.length > 0 ? { attachments: attachments.map(withoutBlob) } : {}),
 		} as AgentMessage;
 		return { text: parts.join("\n\n"), imageBlocks, attachments, optimistic };
 	}
@@ -1073,12 +1077,63 @@ export class PrimeRemoteAgent extends Agent {
 		sessionId: string,
 		attachments: Attachment[],
 		fitByData: Map<string, ImageFit | undefined>,
+		sendId?: string,
 	): Promise<string> {
 		const turnId = `sg-${Date.now().toString(36)}`;
-		// All files go up at once and share the link, so each gets time for the whole batch.
-		const batchChars = attachments.reduce((n, a) => n + a.content.length, 0);
+		// All files go up at once and share the link, so each gets time for the whole batch (raw files count as base64).
+		const batchChars = attachments.reduce(
+			(n, a) => n + (isRawFile(a) ? Math.ceil(a.blob.size / 3) * 4 : a.content.length),
+			0,
+		);
+		// Raw files (any type, up to 2 GiB) stream as they are; the bubble shows how far they are.
+		const sent = new Map<string, number>();
+		const rawTotal = attachments.reduce((n, a) => n + (isRawFile(a) ? a.blob.size : 0), 0);
+		let lastShown = 0;
+		const showProgress = (force = false) => {
+			if (!sendId || rawTotal === 0) return;
+			const now = Date.now();
+			if (!force && now - lastShown < 1000) return;
+			lastShown = now;
+			const done = [...sent.values()].reduce((n, v) => n + v, 0);
+			const raws = attachments.filter(isRawFile);
+			const label = raws.length === 1 ? (raws[0]?.fileName ?? "file") : `${raws.length} files`;
+			const state = sendStateOf(this.findSend(sendId));
+			if (!state || state.state !== "sending") return;
+			this.markSend(sendId, {
+				...state,
+				progress: `${label} ${Math.floor((done / rawTotal) * 100)}% (${formatBytes(done)} of ${formatBytes(rawTotal)})`,
+			});
+			this.emitRemote({ type: "turn_start" }); // nudges the UI to re-render the bubble
+		};
+		showProgress(true);
 		const shipped = await Promise.all(
 			attachments.map(async (a) => {
+				if (isRawFile(a) || isLostRawFile(a)) {
+					const base = { fileName: a.fileName, mimeType: a.mimeType, size: a.size, kind: a.type };
+					if (!isRawFile(a)) {
+						const error = "the panel was reloaded before it went; attach it again";
+						this.onNotice?.(`${a.fileName} was not sent: ${error}.`);
+						return { ...base, error };
+					}
+					try {
+						const stored = await primeUploadRaw(
+							this.agentId,
+							sessionId,
+							{ filename: a.fileName, mime: a.mimeType, blob: a.blob, turnId },
+							(done) => {
+								sent.set(a.id, done);
+								showProgress();
+							},
+						);
+						sent.set(a.id, a.blob.size);
+						return { ...base, path: stored.path };
+					} catch (err) {
+						const error = err instanceof Error ? err.message : String(err);
+						console.warn("[prime] raw upload failed", a.fileName, err);
+						this.onNotice?.(`${a.fileName} was not saved on the R730: ${error}`);
+						return { ...base, error };
+					}
+				}
 				const fit = a.type === "image" ? fitByData.get(a.content) : undefined;
 				const shownAs =
 					fit?.scaled === true
@@ -1091,12 +1146,17 @@ export class PrimeRemoteAgent extends Agent {
 						: undefined;
 				const base = { fileName: a.fileName, mimeType: a.mimeType, size: a.size, kind: a.type, shownAs };
 				try {
-					const stored = await primeUploadFile(this.agentId, sessionId, {
-						filename: a.fileName,
-						mime: a.mimeType,
-						dataBase64: a.content,
-						turnId,
-					}, batchChars);
+					const stored = await primeUploadFile(
+						this.agentId,
+						sessionId,
+						{
+							filename: a.fileName,
+							mime: a.mimeType,
+							dataBase64: a.content,
+							turnId,
+						},
+						batchChars,
+					);
 					return { ...base, path: stored.path };
 				} catch (err) {
 					console.warn("[prime] attachment upload failed", a.fileName, err);

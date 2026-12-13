@@ -39,7 +39,7 @@ export class SitegeistUserMessage extends LitElement {
 		const send = sendStateOf(this.message);
 		if (!send) return nothing;
 		if (send.state === "sending")
-			return html`<div class="sg-send-state ml-4 mt-1 text-xs text-muted-foreground" data-send-state="sending">${send.mode === "followUp" ? "Queueing…" : "Sending…"}</div>`;
+			return html`<div class="sg-send-state ml-4 mt-1 text-xs text-muted-foreground" data-send-state="sending">${send.mode === "followUp" ? "Queueing…" : "Sending…"}${send.progress ? html` <span data-upload-progress>uploading ${send.progress}</span>` : nothing}</div>`;
 		if (send.state === "queued")
 			return html`<div class="sg-send-state ml-4 mt-1 text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1" data-send-state="queued">
 			<span>Queued: runs when the agent is free.</span>

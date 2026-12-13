@@ -12,6 +12,7 @@
 		"tests/**/*.ts",
 		"src/storage/prompt-drafts.ts",
 		"src/prime/attachments-text.ts",
+		"src/attachments/raw-files.ts",
 		"src/anchors/anchors.ts",
 		"src/sessions/session-search.ts",
 		"src/prime/bridge-notice.ts",

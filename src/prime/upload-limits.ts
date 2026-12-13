@@ -18,3 +18,11 @@ export function uploadTimeoutMs(batchBase64Chars: number): number {
 	const bytes = Math.max(0, batchBase64Chars) * 0.75;
 	return Math.min(UPLOAD_MAX_MS, UPLOAD_BASE_MS + Math.ceil(bytes / 100_000) * 1000);
 }
+
+/**
+ * One raw file (POST .../files/raw, 2026-12-13): 90 s plus 1 s per 100 KB, at most 15 min, the gateway's request read
+ * limit. From London the link ran at about 280 KB/s (2026-12-13 probe), so about 250 MB fits in the 15 min.
+ */
+export function rawUploadTimeoutMs(bytes: number): number {
+	return Math.min(UPLOAD_MAX_MS, UPLOAD_BASE_MS + Math.ceil(Math.max(0, bytes) / 100_000) * 1000);
+}

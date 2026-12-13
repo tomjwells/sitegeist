@@ -89,6 +89,8 @@ export interface StandInRelay {
 	dropSockets(): void;
 	/** Send the bridge's echo of accepted prompts that were held back (swallowPrompt) over the open sockets. */
 	flushEchoes(): void;
+	/** Panel attachments the relay got: base64 POST …/files and streamed POST …/files/raw (any file, 2026-12-13). */
+	uploads: Array<{ route: "files" | "raw"; filename: string; mime: string; bytes: number; declared?: number; path: string }>;
 	/** A browser_* tool call from the R730; resolves with the panel's result, throws on a failed call. */
 	call(tool: string, args?: Record<string, unknown>): Promise<unknown>;
 	close(): void;
@@ -199,6 +201,7 @@ export async function startStandInRelay(
 	const prompts: Array<Record<string, unknown>> = [];
 	const accepted = new Map<string, string>(); // clientMessageId -> acceptedAt
 	const heldEchoes: Array<Record<string, unknown>> = [];
+	const uploads: StandInRelay["uploads"] = [];
 	const history: unknown[] = [...messages]; // what hydrate returns; accepted prompts are appended like the bridge log
 	let offset = 0;
 	let created = 0;
@@ -355,6 +358,25 @@ export async function startStandInRelay(
 			res.end(
 				JSON.stringify({ ok: true, sessionId, name: `sitegeist / ${sessionId}`, state: { thinkingLevel: "high" } }),
 			);
+		} else if (url.split("?")[0] === `${session}/files/raw` && req.method === "POST") {
+			// The real relay streams the body to the bridge's /files/raw; the stand-in counts the bytes.
+			const q = new URL(url, "http://x").searchParams;
+			let bytes = 0;
+			for await (const chunk of req) bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+			const filename = q.get("filename") ?? "";
+			const path = `/home/vscode/inbox/telegram/${sessionId}/${q.get("turnId") ?? "t"}/${filename.replace(/ /g, "-")}`;
+			uploads.push({ route: "raw", filename, mime: q.get("mime") ?? "", bytes, declared: Number(q.get("bytes")), path });
+			res.end(JSON.stringify({ ok: true, path, bytes, filename, mime: q.get("mime") }));
+		} else if (url === `${session}/files` && req.method === "POST") {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+			const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+			const body: Record<string, unknown> = isRecord(parsed) ? parsed : {};
+			const filename = typeof body.filename === "string" ? body.filename : "";
+			const data = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
+			const path = `/home/vscode/inbox/telegram/${sessionId}/t/${filename.replace(/ /g, "-")}`;
+			uploads.push({ route: "files", filename, mime: String(body.mime ?? ""), bytes: Buffer.from(data, "base64").length, path });
+			res.end(JSON.stringify({ ok: true, path, bytes: Buffer.from(data, "base64").length, filename, mime: body.mime }));
 		} else if (url === `${session}/artifacts`) {
 			res.end(JSON.stringify({ ok: true, artifacts: [] }));
 		} else if (url === `${session}/prompt`) {
@@ -560,6 +582,7 @@ export async function startStandInRelay(
 		dropSockets: () => {
 			for (const ws of [...sockets]) ws.close();
 		},
+		uploads,
 		flushEchoes: () => {
 			for (const held of heldEchoes.splice(0)) echo(String(held.text));
 		},

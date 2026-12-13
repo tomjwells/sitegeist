@@ -9,7 +9,7 @@ import { type RemoteChat, remoteChatOf } from "./chat-list.js";
 import { type RemoteText, remoteTextOf } from "./chat-text.js";
 import type { PrimeHarness } from "./constants.js";
 import { type ImageRef, imageUrl } from "./image-refs.js";
-import { nonJsonError, uploadTimeoutMs } from "./upload-limits.js";
+import { nonJsonError, rawUploadTimeoutMs, uploadTimeoutMs } from "./upload-limits.js";
 
 export type Json = Record<string, unknown>;
 export const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -347,6 +347,57 @@ export async function primeUploadFile(
 		bytes: typeof r.bytes === "number" ? r.bytes : 0,
 		filename: typeof r.filename === "string" ? r.filename : file.filename,
 		mime: typeof r.mime === "string" ? r.mime : file.mime,
+	};
+}
+
+/**
+ * Any file, streamed as it is (relay POST .../files/raw -> bridge /files/raw, 2026-12-13): the File's bytes are never
+ * read into memory or base64. XMLHttpRequest because fetch reports no upload progress. Same answer as primeUploadFile.
+ */
+export async function primeUploadRaw(
+	agentId: string,
+	sessionId: string,
+	file: { filename: string; mime: string; blob: Blob; turnId?: string },
+	onProgress?: (sent: number, total: number) => void,
+): Promise<PrimeStoredFile> {
+	const base = await primeBaseUrl(agentId);
+	const token = await proxyToken();
+	const path = `/sessions/${encodeURIComponent(sessionId)}/files/raw`;
+	const qs = new URLSearchParams({ filename: file.filename, mime: file.mime, bytes: String(file.blob.size) });
+	if (file.turnId) qs.set("turnId", file.turnId);
+	const timeoutMs = rawUploadTimeoutMs(file.blob.size);
+	const { status, text } = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open("POST", `${base}${path}?${qs.toString()}`);
+		xhr.timeout = timeoutMs;
+		if (token) xhr.setRequestHeader("authorization", `Bearer ${token}`);
+		xhr.setRequestHeader("content-type", "application/octet-stream");
+		xhr.upload.onprogress = (e) => onProgress?.(e.loaded, e.lengthComputable ? e.total : file.blob.size);
+		xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+		xhr.onerror = () => reject(new Error(`the upload of ${file.filename} broke off (connection lost?)`));
+		xhr.ontimeout = () =>
+			reject(
+				new Error(
+					`the upload of ${file.filename} did not finish in ${Math.round(timeoutMs / 60_000)} min (the gateway's limit is 15 min; at a slow link that is about 250 MB)`,
+				),
+			);
+		xhr.send(file.blob);
+	});
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new Error(nonJsonError("POST", path, status, text));
+	}
+	if (!isJson(parsed)) throw new Error(`prime relay POST ${path}: unexpected body (${status})`);
+	if (status < 200 || status >= 300 || parsed.ok !== true || typeof parsed.path !== "string") {
+		throw new Error(typeof parsed.error === "string" ? parsed.error : `prime relay POST ${path}: HTTP ${status}`);
+	}
+	return {
+		path: parsed.path,
+		bytes: typeof parsed.bytes === "number" ? parsed.bytes : file.blob.size,
+		filename: typeof parsed.filename === "string" ? parsed.filename : file.filename,
+		mime: typeof parsed.mime === "string" ? parsed.mime : file.mime,
 	};
 }
 

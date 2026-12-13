@@ -86,9 +86,36 @@ const piWebUiPatches = [
 			`import { connectPromptDraft, disconnectPromptDraft, rememberPromptDraft } from ${JSON.stringify(join(packageRoot, "src/storage/prompt-drafts.ts").replace(/\\/g, "/"))};`,
 			`import { connectDraftAttachments, disconnectDraftAttachments, rememberDraftAttachments } from ${JSON.stringify(join(packageRoot, "src/storage/draft-attachments.ts").replace(/\\/g, "/"))};`,
 			srcImport("markNextSendQueued as __sgMarkNextSendQueued", "src/prime/send-state.ts"),
+			srcImport(
+				"loadPanelAttachment as __sgLoadPanelAttachment, RAW_FILE_MAX_BYTES as __SG_RAW_FILE_MAX_BYTES",
+				"src/attachments/raw-files.ts",
+			),
 			'import { ListEnd as __SgListEnd } from "lucide";',
 		],
 		replacements: [
+			{
+				// Any file (Tom, 2026-12-13, an mp4 was refused): what the panel cannot read, or over 20 MB, goes to an agent
+				// chat as a raw file streamed to the R730 on send; a browser-only chat says why it cannot take it
+				// (src/attachments/raw-files.ts). Drop, file picker and pasted images all load through it.
+				find: "const attachment = await loadAttachment(file);",
+				replace: `const attachment = await __sgLoadPanelAttachment(file, loadAttachment, ${PRIME});`,
+				all: true,
+			},
+			{
+				find: "alert(`Failed to process ${file.name}: ${String(error)}`);",
+				replace:
+					"alert(error instanceof Error ? error.message : `Failed to process ${file.name}: ${String(error)}`);",
+				all: true,
+			},
+			{
+				find: "this.maxFileSize = 20 * 1024 * 1024; // 20MB",
+				replace: "this.maxFileSize = __SG_RAW_FILE_MAX_BYTES; // per-chat limits: src/attachments/raw-files.ts",
+			},
+			{
+				// the file picker shows every file, not just the types pi-web-ui can read
+				find: 'this.acceptedTypes = "image/*,application/pdf,.docx,.pptx,.xlsx,.xls,.txt,.md,.json,.xml,.html,.css,.js,.ts,.jsx,.tsx,.yml,.yaml";',
+				replace: 'this.acceptedTypes = "";',
+			},
 			{
 				// Unsent files stay with the draft (2026-10-24): every change of the list is saved at once.
 				find: "this.onFilesChange?.(this.attachments);",
@@ -153,7 +180,8 @@ const piWebUiPatches = [
 			{
 				// the assistant message's time, for "running since about HH:MM" when the relay did not see the start
 				find: "							.toolCall=${chunk}\n",
-				replace: "							.toolCall=${chunk}\n							.sgMessageTime=${this.message.timestamp}\n",
+				replace:
+					"							.toolCall=${chunk}\n							.sgMessageTime=${this.message.timestamp}\n",
 			},
 			{
 				find: "        // Render content in the order it appears\n        const orderedParts = [];\n",
@@ -238,7 +266,8 @@ const piWebUiPatches = [
 				// queued messages shelved on top of the prompt box (src/components/QueueShelf.ts, Tom 2026-11-15), and above
 				// them the running-command line (src/components/RunStatus.ts, Tom 2026-11-15)
 				find: "						<message-editor\n",
-				replace: "						<sg-run-status></sg-run-status>\n						<sg-queue-shelf .messages=${state.messages}></sg-queue-shelf>\n						<message-editor\n",
+				replace:
+					"						<sg-run-status></sg-run-status>\n						<sg-queue-shelf .messages=${state.messages}></sg-queue-shelf>\n						<message-editor\n",
 			},
 			{
 				// bottom-left of the prompt box: build + session id (src/components/footer-info.ts)

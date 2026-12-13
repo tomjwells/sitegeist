@@ -24,6 +24,8 @@ export interface SendState {
 	error?: string;
 	/** When the last attempt started (ms since epoch). */
 	at: number;
+	/** While big files go up (raw uploads): "video.mp4 45% (120 of 260 MB)". */
+	progress?: string;
 }
 
 const SEND_FIELD = "sgSend";
@@ -42,6 +44,7 @@ export function sendStateOf(message: unknown): SendState | undefined {
 		...(typeof r.error === "string" && r.error ? { error: r.error } : {}),
 		...(r.mode === "followUp" ? { mode: "followUp" as const } : {}),
 		...(r.hold === true ? { hold: true } : {}),
+		...(typeof r.progress === "string" && r.progress ? { progress: r.progress } : {}),
 	};
 }
 

@@ -7,6 +7,7 @@
  * Local to this browser profile, like the text; never synced.
  */
 import type { Attachment } from "@mariozechner/pi-web-ui";
+import { isLostRawFile, isRawFile, withoutBlob } from "../attachments/raw-files.js";
 import type { DraftScope } from "./prompt-drafts.js";
 import type { DraftAttachmentsStore } from "./stores/draft-attachments-store.js";
 
@@ -53,11 +54,20 @@ function isAttachment(v: unknown): v is Attachment {
 	);
 }
 
+/**
+ * Raw files (any type, src/attachments/raw-files.ts) carry their File. IndexedDB copies a Blob's bytes on every put,
+ * so only small ones are kept with the draft; a bigger one stays in the composer for this panel's life only.
+ */
+const DRAFT_RAW_FILE_MAX_BYTES = 100 * 1024 * 1024;
+const forDraftStore = (a: Attachment): Attachment =>
+	isRawFile(a) && a.blob.size > DRAFT_RAW_FILE_MAX_BYTES ? withoutBlob(a) : a;
+
 async function readStored(key: string): Promise<Attachment[]> {
 	if (!store) return [];
 	try {
 		const record = await store.get(key);
-		return record?.attachments.filter(isAttachment) ?? [];
+		// A raw file saved without its File (too big to copy into IndexedDB) cannot be sent after a reload: drop its tile.
+		return record?.attachments.filter((a) => isAttachment(a) && !isLostRawFile(a)) ?? [];
 	} catch (err) {
 		console.warn("[Drafts] attachment draft unavailable", err);
 		return [];
@@ -68,7 +78,8 @@ async function write(key: string, attachments: Attachment[]): Promise<void> {
 	lastWritten.set(key, attachments);
 	if (!store) return;
 	try {
-		if (attachments.length > 0) await store.put({ key, attachments, savedAt: Date.now() });
+		if (attachments.length > 0)
+			await store.put({ key, attachments: attachments.map(forDraftStore), savedAt: Date.now() });
 		else await store.remove(key);
 	} catch (err) {
 		console.warn("[Drafts] attachment draft not saved", err);
