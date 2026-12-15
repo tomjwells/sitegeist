@@ -15,6 +15,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -458,11 +459,38 @@ async function assertSilentProcessDoesNotBlockPageScripts(
 					msg,
 					/the script never started: the browser's userScripts queue for this add-on does not answer/,
 				);
-				assert.match(msg, /restarting the browser always clears it/);
+				assert.match(msg, /unstick snippet in the Browser Console/);
 				return true;
 			},
 		);
-		// The process answers again: the pending write completes and page scripts run without a restart.
+		// Tom will not restart Zen (2026-12-15, request 130c1fa3): the Browser Console snippet releases the wait while
+		// the process is STILL silent, names it with its tabs, and page scripts run again.
+		const unstick = readFileSync(
+			fileURLToPath(new URL("../scripts/zen-unstick-userscripts.js", import.meta.url)),
+			"utf8",
+		);
+		await d.context("chrome");
+		const report = await d.runAsync(
+			`return await ${unstick
+				.replace(/^\/\/.*$/gm, "")
+				.trim()
+				.replace(/;$/, "")};`,
+		);
+		await d.context("content");
+		assert.ok(isRecord(report) && Array.isArray(report.released), `unstick report: ${JSON.stringify(report)}`);
+		const released = report.released.filter(isRecord);
+		assert.deepEqual(
+			released.map((r) => r.pid),
+			[pids.frozen],
+			`only the frozen process is released: ${JSON.stringify(report)}`,
+		);
+		assert.ok(
+			Array.isArray(released[0]?.tabs) && released[0].tabs.some((t) => String(t).includes("127.0.0.2")),
+			"its tab is named",
+		);
+		const startedAfter = Date.now();
+		assert.equal(await titleIn({}), "Article", "page scripts after the unstick, process still stopped");
+		assert.ok(Date.now() - startedAfter < 4000);
 		execFileSync("kill", ["-CONT", String(pids.frozen)]);
 		frozen = 0;
 		await untilOk(

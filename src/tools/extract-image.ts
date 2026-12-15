@@ -11,6 +11,7 @@ import { type Static, Type } from "@sinclair/typebox";
 import { html } from "lit";
 import { Image as ImageIcon } from "lucide";
 import { captureTabPng, isPanelTab, targetTab } from "../utils/target-tab.js";
+import { ensureUserScriptWorld } from "../utils/user-script-world.js";
 
 const EXTRACT_IMAGE_DESCRIPTION = `Extract images from the current page. Returns image data that you can see and analyze.
 
@@ -92,7 +93,7 @@ async function getImageInfoFromPage(
 	})()`;
 
 	try {
-		await chrome.userScripts.configureWorld({
+		await ensureUserScriptWorld({
 			worldId: "sitegeist-extract-image",
 			messaging: true,
 		});

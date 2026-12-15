@@ -452,7 +452,7 @@ async function skillLibraryFor(
  * (a configureWorld from an older build or another part of the add-on) is still pending in the browser.
  */
 const STUCK_QUEUE =
-	"the browser's userScripts queue for this add-on does not answer (the page itself may be fine). Cause: a userScripts settings write is waiting for a content process of the browser that does not reply, and every page script waits behind it. It clears when that process replies or its tab is closed; restarting the browser always clears it. Still working meanwhile: browser_screenshot, browser_tabs, browser_navigate, browser_cookies.";
+	"the browser's userScripts queue for this add-on does not answer (the page itself may be fine). Cause: a userScripts settings write is waiting for a content process of the browser that does not reply, and every page script waits behind it. Fix without a restart (Tom will not restart Zen): ask Tom to run the sitegeist unstick snippet in the Browser Console (main-pi has it: scripts/zen-unstick-userscripts.js in the sitegeist repo, Agent Wiki cors-proxy / sitegeist build log); it releases the silent process and names its tabs. It also clears when that process replies or its tab is closed. Do not suggest restarting the browser. Still working meanwhile: browser_screenshot, browser_tabs, browser_navigate, browser_cookies.";
 
 /** True when the add-on's userScripts queue in the browser answers a read (getWorldConfigurations), within 1.5 s. */
 async function userScriptQueueAnswers(): Promise<boolean> {

@@ -1,4 +1,5 @@
 import { targetTab } from "../../utils/target-tab.js";
+import { ensureUserScriptWorld } from "../../utils/user-script-world.js";
 import { createOverlayScript, removeOverlayScript } from "./overlay-content.js";
 
 const OVERLAY_WORLD_ID = "sitegeist-repl-overlay";
@@ -42,7 +43,7 @@ export async function injectOverlay(tabId: number, taskName: string): Promise<vo
 		if (chrome.userScripts && typeof chrome.userScripts.execute === "function") {
 			// Configure world with messaging enabled
 			try {
-				await chrome.userScripts.configureWorld({
+				await ensureUserScriptWorld({
 					worldId: OVERLAY_WORLD_ID,
 					messaging: true,
 					csp: "script-src 'unsafe-eval' 'unsafe-inline'; style-src 'unsafe-inline'; default-src 'none';",

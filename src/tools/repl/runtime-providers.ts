@@ -6,6 +6,7 @@ import {
 } from "../../prompts/prompts.js";
 import { getSitegeistStorage } from "../../storage/app-storage.js";
 import { targetTab } from "../../utils/target-tab.js";
+import { ensureUserScriptWorld } from "../../utils/user-script-world.js";
 import type { NavigateParams, NavigateTool } from "../navigate.js";
 import { buildWrapperCode, checkUserScriptsAvailability } from "./userscripts-helpers.js";
 
@@ -227,7 +228,7 @@ export class BrowserJsRuntimeProvider implements SandboxRuntimeProvider {
 			if (chrome.userScripts && typeof chrome.userScripts.execute === "function") {
 				// Configure the fixed world with CSP
 				try {
-					await chrome.userScripts.configureWorld({
+					await ensureUserScriptWorld({
 						worldId: FIXED_WORLD_ID,
 						messaging: true,
 						csp: "script-src 'unsafe-eval' 'unsafe-inline'; connect-src 'none'; img-src 'none'; media-src 'none'; frame-src 'none'; font-src 'none'; object-src 'none'; default-src 'none';",
