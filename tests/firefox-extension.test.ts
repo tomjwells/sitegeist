@@ -386,6 +386,100 @@ async function untilOk<T>(read: () => Promise<T>, ok: (v: T) => boolean, timeout
 	});
 }
 
+/**
+ * A content process that does not answer must not block page scripts (2026-12-15, Quant Coach request b1dd0331).
+ * In Tom's Zen every browser_eval / browser_page hung: the tool awaited userScripts.configureWorld before each
+ * script, which in Firefox broadcasts to every content process and waits for all of them, as a write task that
+ * blocks the add-on's whole userScripts queue. Here a tab of another site (its own process) is frozen with SIGSTOP;
+ * a script in the page the tools work on must still answer. Against 1.0.314 this fails with "browser_eval timed out".
+ */
+async function assertSilentProcessDoesNotBlockPageScripts(
+	d: Driver,
+	relay: { call(tool: string, args?: Record<string, unknown>): Promise<unknown> },
+): Promise<void> {
+	const other = createServer((_req, res) => {
+		res.writeHead(200, { "content-type": "text/html" });
+		res.end("<!doctype html><title>Frozen</title><p>another site</p>");
+	});
+	await new Promise<void>((resolve) => other.listen(0, "127.0.0.2", () => resolve()));
+	const port = (other.address() as AddressInfo).port; // listen(0) on TCP: an AddressInfo
+	let frozen = 0;
+	try {
+		// Opened behind the split, so the selection and the panes stay as they are.
+		await inChrome(
+			d,
+			`const g = Services.wm.getMostRecentWindow("navigator:browser").gBrowser;
+			 g.addTab(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); return true;`,
+			[`http://127.0.0.2:${port}/frozen`],
+		);
+		const pids = await untilOk(
+			() =>
+				inChrome(
+					d,
+					`${ZEN_TABS} const pid = (part) => find(part)?.linkedBrowser?.frameLoader?.remoteTab?.osPid ?? 0;
+					 const loaded = find("127.0.0.2")?.linkedBrowser?.contentTitle === "Frozen";
+					 return { frozen: loaded ? pid("127.0.0.2") : 0, article: pid("/article") };`,
+				),
+			(v) =>
+				isRecord(v) &&
+				typeof v.frozen === "number" &&
+				v.frozen > 0 &&
+				typeof v.article === "number" &&
+				v.article > 0,
+			20_000,
+			"the other site's content process",
+		);
+		assert.ok(isRecord(pids) && typeof pids.frozen === "number" && typeof pids.article === "number");
+		assert.notEqual(pids.frozen, pids.article, "the other site runs in its own process");
+		const titleIn = async (args: Record<string, unknown>): Promise<unknown> =>
+			JSON.parse(
+				textOf(await relay.call("browser_eval", { code: "return document.title", timeoutMs: 8000, ...args })),
+			);
+		assert.equal(await titleIn({}), "Article");
+		execFileSync("kill", ["-STOP", String(pids.frozen)]);
+		frozen = pids.frozen;
+		for (const world of ["isolated", "main"]) {
+			const started = Date.now();
+			assert.equal(await titleIn({ world }), "Article", `${world} world with a silent process elsewhere`);
+			assert.ok(Date.now() - started < 4000, `answered at once (${Date.now() - started} ms)`);
+		}
+		assert.ok(textOf(await relay.call("browser_tabs")).includes("Article"), "tabs still list");
+
+		// The state Tom's Zen was in: a settings write is already pending behind the silent process (here: made by
+		// the page of the panel, as 1.0.314 did before every script). The tool cannot run a script then; it must say
+		// what is stuck and what clears it, not "the page script was stopped".
+		await d.run(`void chrome.userScripts.configureWorld({ worldId: "stuck-probe", messaging: false }); return true;`);
+		await sleep(300);
+		await assert.rejects(
+			() => relay.call("browser_eval", { code: "return document.title", timeoutMs: 2000 }),
+			(err: unknown) => {
+				const msg = err instanceof Error ? err.message : String(err);
+				assert.match(
+					msg,
+					/the script never started: the browser's userScripts queue for this add-on does not answer/,
+				);
+				assert.match(msg, /restarting the browser always clears it/);
+				return true;
+			},
+		);
+		// The process answers again: the pending write completes and page scripts run without a restart.
+		execFileSync("kill", ["-CONT", String(pids.frozen)]);
+		frozen = 0;
+		await untilOk(
+			() => titleIn({}).catch(() => ""),
+			(v) => v === "Article",
+			15_000,
+			"page scripts after the silent process answered",
+		);
+	} finally {
+		if (frozen) execFileSync("kill", ["-CONT", String(frozen)]);
+		await inChrome(d, `${ZEN_TABS} const t = find("127.0.0.2"); if (t) g.removeTab(t); return true;`).catch(
+			() => undefined,
+		);
+		other.close();
+	}
+}
+
 const ZEN_TABS = `const w = Services.wm.getMostRecentWindow("navigator:browser"); const g = w.gBrowser;
 	const find = (part) => [...g.tabs].find((t) => t.linkedBrowser.currentURI.spec.includes(part));`;
 
@@ -531,6 +625,7 @@ test(
 			assert.equal(await where(), "Article|/article");
 			assert.ok(String(await selected()).includes("sidepanel.html?page="), "the chat keeps the focus");
 			await assertDownloadsAndPageErrors(relay);
+			await assertSilentProcessDoesNotBlockPageScripts(d, relay);
 
 			// It knows every pane on screen: browser_tabs marks them, and the page context of a prompt lists them by tab id.
 			const listed = await untilOk(

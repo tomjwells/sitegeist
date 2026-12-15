@@ -24,6 +24,7 @@ import {
 } from "../utils/target-tab.js";
 import type { Json } from "./prime-client.js";
 import { isJson } from "./prime-client.js";
+import { errorText, GENERIC_BROWSER_ERROR, listEveryTab, type TabsApi } from "./tab-listing.js";
 
 type TextBlock = { type: "text"; text: string };
 type ImageBlock = { type: "image"; data: string; mimeType: string };
@@ -121,8 +122,22 @@ const isExtensionPage = (url: string | undefined): boolean => /^(chrome|moz)-ext
  * applied here (2026-11-07): a raw relay call that passed one got every tab back, and main-pi closed all of them in
  * Tom's Zen while cleaning up its own probe tabs. Words must all appear in the title or URL; no match -> no rows.
  */
+const browserTabsApi: TabsApi<chrome.tabs.Tab> = {
+	queryAll: () => chrome.tabs.query({}),
+	windowIds: async () => (await chrome.windows.getAll()).flatMap((w) => (w.id === undefined ? [] : [w.id])),
+	queryWindow: (windowId) => chrome.tabs.query({ windowId }),
+	queryIndex: (windowId, index) => chrome.tabs.query({ windowId, index }),
+};
+
 async function listTabs(args: Json = {}): Promise<BrowserToolResult> {
-	const [tabs, target, onScreen] = await Promise.all([chrome.tabs.query({}), targetTab(), pagesOnScreen()]);
+	// Each part fails on its own (2026-12-15): in Tom's Zen the one-call listing threw the browser's generic internal
+	// error and the whole tool failed with it. listEveryTab falls back window by window, then tab by tab.
+	const [listing, target, onScreen] = await Promise.all([
+		listEveryTab(browserTabsApi, panelWindow()),
+		targetTab().catch(() => undefined),
+		pagesOnScreen().catch((): chrome.tabs.Tab[] => []),
+	]);
+	const { tabs, problems } = listing;
 	const screenIds = new Set(onScreen.map((t) => t.id));
 	const words = typeof args.query === "string" ? args.query.toLowerCase().split(/\s+/).filter(Boolean) : [];
 	const rows = tabs
@@ -142,9 +157,10 @@ async function listTabs(args: Json = {}): Promise<BrowserToolResult> {
 	const mark = (r: { active: boolean; onScreen: boolean; target: boolean }): string =>
 		`${r.active ? "*" : r.onScreen ? "+" : ""}${r.target ? ">" : ""}` || " ";
 	const lines = rows.map((r) => `${r.id}\t${mark(r)}\t${r.title.slice(0, 80)}\t${r.url}`);
+	const notes = problems.length > 0 ? `\nNote: ${problems.join(" ")}` : "";
 	return {
-		content: [{ type: "text", text: `id\tmark\ttitle\turl\n${lines.join("\n")}\n${TAB_MARKS}` }],
-		details: { tabs: rows },
+		content: [{ type: "text", text: `id\tmark\ttitle\turl\n${lines.join("\n")}\n${TAB_MARKS}${notes}` }],
+		details: { tabs: rows, ...(problems.length > 0 ? { problems } : {}) },
 	};
 }
 
@@ -304,11 +320,13 @@ async function screenshot(args: Json, windowId: number): Promise<BrowserToolResu
 type EvalWorld = "USER_SCRIPT" | "MAIN";
 
 async function runUserScript(tabId: number, code: string, world: EvalWorld = "USER_SCRIPT"): Promise<unknown> {
-	try {
-		await chrome.userScripts.configureWorld({ worldId: USER_SCRIPT_WORLD, messaging: false });
-	} catch {
-		// already configured
-	}
+	// No userScripts.configureWorld here (2026-12-15, Quant Coach request b1dd0331). It was awaited before every script
+	// with the default settings, so it changed nothing; and in Firefox / Zen it is a WRITE task in the add-on's one
+	// userScripts queue that first broadcasts to every content process of the browser and waits for all of them. One
+	// process that does not answer left that write pending forever, and every later userScripts.execute (all of
+	// browser_eval / browser_page / browser_download) waited behind it until the browser was restarted. execute is a
+	// read task and talks to its own tab only. Proven in real Zen: tests/firefox-extension.test.ts, "a content process
+	// that does not answer".
 	// chrome.userScripts.execute awaits a returned promise (same contract as scripting.executeScript).
 	// MAIN world = the page's own JS context (page globals/APIs visible, e.g. YouTube's movie_player),
 	// at the price of running under the page's CSP; the default USER_SCRIPT world is CSP-exempt but DOM-only.
@@ -429,6 +447,32 @@ async function skillLibraryFor(
 }
 
 /** Runs wrapped code in a tab with a hard timeout; on timeout the in-page cancel hook is fired. */
+/**
+ * What a stuck userScripts queue means and what clears it (see runUserScript). Reached when another caller's write
+ * (a configureWorld from an older build or another part of the add-on) is still pending in the browser.
+ */
+const STUCK_QUEUE =
+	"the browser's userScripts queue for this add-on does not answer (the page itself may be fine). Cause: a userScripts settings write is waiting for a content process of the browser that does not reply, and every page script waits behind it. It clears when that process replies or its tab is closed; restarting the browser always clears it. Still working meanwhile: browser_screenshot, browser_tabs, browser_navigate, browser_cookies.";
+
+/** True when the add-on's userScripts queue in the browser answers a read (getWorldConfigurations), within 1.5 s. */
+async function userScriptQueueAnswers(): Promise<boolean> {
+	const api: object = chrome.userScripts;
+	if (!("getWorldConfigurations" in api) || typeof api.getWorldConfigurations !== "function") return true;
+	let read: unknown;
+	try {
+		read = api.getWorldConfigurations.call(chrome.userScripts);
+	} catch {
+		return true; // the call itself is refused: not the stuck-queue case
+	}
+	return Promise.race([
+		Promise.resolve(read).then(
+			() => true,
+			() => true,
+		),
+		new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
+	]);
+}
+
 async function runWithTimeout(
 	tabId: number,
 	wrapped: string,
@@ -438,13 +482,23 @@ async function runWithTimeout(
 ): Promise<unknown> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timedOut = false;
+	let queueStuck = false;
 	try {
 		const raw = await Promise.race([
 			runUserScript(tabId, wrapped, world),
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(() => {
 					timedOut = true;
-					reject(new Error(`browser_eval timed out after ${timeoutMs} ms (the page script was stopped)`));
+					void userScriptQueueAnswers().then((answers) => {
+						queueStuck = !answers;
+						reject(
+							new Error(
+								answers
+									? `browser_eval timed out after ${timeoutMs} ms (the page script was stopped)`
+									: `browser_eval got no answer in ${timeoutMs} ms, and the script never started: ${STUCK_QUEUE}`,
+							),
+						);
+					});
 				}, timeoutMs);
 			}),
 		]);
@@ -454,8 +508,9 @@ async function runWithTimeout(
 	} finally {
 		clearTimeout(timer);
 		// Bounded: when the page runs no scripts at all, the cancel would hang too and the reply would never go out
-		// (the relay then reported a bare browser_call_timeout, 2026-11-02).
-		if (timedOut)
+		// (the relay then reported a bare browser_call_timeout, 2026-11-02). With a stuck queue there is nothing to
+		// cancel: the script never started, and the cancel would only queue behind the same write.
+		if (timedOut && !queueStuck)
 			await Promise.race([
 				runUserScript(tabId, `window.__sgEvalCancel?.[${key}]?.(); 'cancelled'`, world).catch(() => undefined),
 				new Promise<void>((r) => setTimeout(r, 2_000)),
@@ -930,14 +985,23 @@ export async function handleBrowserCallBounded(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
-			handleBrowserCall(tool, args, windowId, callId),
+			handleBrowserCall(tool, args, windowId, callId).catch((error: unknown) => {
+				// "An unexpected error occurred" alone told the agent nothing (Quant Coach b1dd0331): say where it
+				// came from and where the real exception is.
+				if (error instanceof Error && error.message === GENERIC_BROWSER_ERROR)
+					throw new Error(`${tool} failed inside the browser (sitegeist panel): ${errorText(error)}`);
+				throw error;
+			}),
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(async () => {
 					void cancelBrowserCall(callId);
 					const where = await describeTab(num(args.tabId));
-					const hint = PAGE_SCRIPT_TOOLS.has(tool)
-						? " The page ran no script in that time: the tab may be asleep or unloaded, still loading, or extensions may be blocked on this site. browser_screenshot needs no page script; browser_navigate to the tab's URL reloads it; or ask Tom to click the tab once."
-						: " The browser did not finish the request in that time.";
+					const pageScript = PAGE_SCRIPT_TOOLS.has(tool);
+					const hint = !pageScript
+						? " The browser did not finish the request in that time."
+						: (await userScriptQueueAnswers())
+							? " The page ran no script in that time: the tab may be asleep or unloaded, still loading, or extensions may be blocked on this site. browser_screenshot needs no page script; browser_navigate to the tab's URL reloads it; or ask Tom to click the tab once."
+							: ` No script started: ${STUCK_QUEUE}`;
 					reject(
 						new Error(
 							`${tool} did not finish in ${Math.round(cap / 1000)} s inside the browser (${where}).${hint}`,

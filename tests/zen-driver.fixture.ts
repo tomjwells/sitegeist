@@ -10,7 +10,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-export const dist = join(root, "dist-firefox");
+/** SITEGEIST_FIREFOX_DIST runs the Zen tests against another unpacked build (e.g. a published .xpi, unzipped). */
+export const dist = process.env.SITEGEIST_FIREFOX_DIST || join(root, "dist-firefox");
 export const cache = join(homedir(), ".cache", "sitegeist-firefox-test");
 /** ZEN_BIN picks another Zen build (e.g. ~/.cache/sitegeist-firefox-test/zen-1.24.1b/zen/zen). */
 export const zen = process.env.ZEN_BIN || join(cache, "zen", "zen");
