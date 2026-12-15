@@ -319,7 +319,84 @@ async function screenshot(args: Json, windowId: number): Promise<BrowserToolResu
 
 type EvalWorld = "USER_SCRIPT" | "MAIN";
 
+/**
+ * Page scripts that depend on their own tab only (2026-12-15, Quant Coach 130c1fa3/049545e2; Tom: "none of my requests
+ * have anything to do with this tab that isn't answering"). In Firefox / Zen all userScripts calls of the add-on
+ * share one queue across every tab, so a write stuck on an unrelated content process blocks every page script. Before
+ * each script the queue is asked a read (1 s). If it does not answer, the script goes to the target tab alone through
+ * scripting.executeScript: page world when asked for and the page's CSP allows it, otherwise sval in the isolated world
+ * (src/page-interpreter.ts; no eval, so no CSP can refuse it). userScripts is never called in that case, so a script
+ * can never run twice. The queue is asked again on every call, so the normal path returns as soon as it clears.
+ */
+/** How the last page script ran, for the tool's result line. */
+export let lastPageScriptPath: "userScripts" | "page world (scripting)" | "interpreter (scripting)" = "userScripts";
+
 async function runUserScript(tabId: number, code: string, world: EvalWorld = "USER_SCRIPT"): Promise<unknown> {
+	const noApi = !chrome.userScripts || typeof chrome.userScripts.execute !== "function";
+	if (noApi || !(await userScriptQueueAnswers(1_000))) {
+		return runWithoutUserScripts(tabId, code, world);
+	}
+	lastPageScriptPath = "userScripts";
+	return runViaUserScripts(tabId, code, world);
+}
+
+/** The first result of an executeScript call, or its error as a thrown Error. */
+function firstResult(results: unknown): unknown {
+	const first: unknown = Array.isArray(results) ? results[0] : undefined;
+	if (isJson(first) && first.error !== undefined && first.error !== null) throw new Error(pageErrorText(first.error));
+	return isJson(first) ? first.result : undefined;
+}
+
+async function runWithoutUserScripts(tabId: number, code: string, world: EvalWorld): Promise<unknown> {
+	const target = { tabId, allFrames: false };
+	if (world === "MAIN") {
+		try {
+			const r = firstResult(
+				await chrome.scripting.executeScript({
+					target,
+					world: "MAIN",
+					injectImmediately: true,
+					func: (c: string) => new Function(`return ${c}`)(),
+					args: [code],
+				}),
+			);
+			lastPageScriptPath = "page world (scripting)";
+			return r;
+		} catch (err) {
+			// The page's CSP forbids eval there: run it in the interpreter (isolated world, page globals not visible).
+			if (
+				!/blocked by CSP|unsafe-eval|Content Security Policy/i.test(
+					String(err instanceof Error ? err.message : err),
+				)
+			)
+				throw err;
+		}
+	}
+	const loaded = firstResult(
+		await chrome.scripting.executeScript({
+			target,
+			injectImmediately: true,
+			func: () => typeof (globalThis as { __sgInterpret?: unknown }).__sgInterpret === "function",
+		}),
+	);
+	if (loaded !== true)
+		await chrome.scripting.executeScript({ target, injectImmediately: true, files: ["page-interpreter.js"] });
+	lastPageScriptPath = "interpreter (scripting)";
+	return firstResult(
+		await chrome.scripting.executeScript({
+			target,
+			injectImmediately: true,
+			func: (c: string) => {
+				const run = (globalThis as { __sgInterpret?: (code: string) => Promise<unknown> }).__sgInterpret;
+				if (!run) throw new Error("sitegeist page interpreter did not load in this tab");
+				return run(c);
+			},
+			args: [code],
+		}),
+	);
+}
+
+async function runViaUserScripts(tabId: number, code: string, world: EvalWorld): Promise<unknown> {
 	// No userScripts.configureWorld here (2026-12-15, Quant Coach request b1dd0331). It was awaited before every script
 	// with the default settings, so it changed nothing; and in Firefox / Zen it is a WRITE task in the add-on's one
 	// userScripts queue that first broadcasts to every content process of the browser and waits for all of them. One
@@ -452,10 +529,10 @@ async function skillLibraryFor(
  * (a configureWorld from an older build or another part of the add-on) is still pending in the browser.
  */
 const STUCK_QUEUE =
-	"the browser's userScripts queue for this add-on does not answer (the page itself may be fine). Cause: a userScripts settings write is waiting for a content process of the browser that does not reply, and every page script waits behind it. Fix without a restart (Tom will not restart Zen): ask Tom to run the sitegeist unstick snippet in the Browser Console (main-pi has it: scripts/zen-unstick-userscripts.js in the sitegeist repo, Agent Wiki cors-proxy / sitegeist build log); it releases the silent process and names its tabs. It also clears when that process replies or its tab is closed. Do not suggest restarting the browser. Still working meanwhile: browser_screenshot, browser_tabs, browser_navigate, browser_cookies.";
+	"the browser's userScripts queue for this add-on does not answer (the page itself may be fine). Cause: a userScripts settings write is waiting for a content process of the browser that does not reply, and every page script waits behind it. Just call the tool again: the next call sees the queue does not answer and runs the script on its tab alone, around the queue (interpreter). Optional cleanup, without a restart: ask Tom to run the sitegeist unstick snippet in the Browser Console (main-pi has it: scripts/zen-unstick-userscripts.js in the sitegeist repo, Agent Wiki cors-proxy / sitegeist build log); it releases the silent process and names its tabs. It also clears when that process replies or its tab is closed. Do not suggest restarting the browser. Still working meanwhile: browser_screenshot, browser_tabs, browser_navigate, browser_cookies.";
 
 /** True when the add-on's userScripts queue in the browser answers a read (getWorldConfigurations), within 1.5 s. */
-async function userScriptQueueAnswers(): Promise<boolean> {
+async function userScriptQueueAnswers(waitMs = 1_500): Promise<boolean> {
 	const api: object = chrome.userScripts;
 	if (!("getWorldConfigurations" in api) || typeof api.getWorldConfigurations !== "function") return true;
 	let read: unknown;
@@ -469,7 +546,7 @@ async function userScriptQueueAnswers(): Promise<boolean> {
 			() => true,
 			() => true,
 		),
-		new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_500)),
+		new Promise<boolean>((resolve) => setTimeout(() => resolve(false), waitMs)),
 	]);
 }
 
@@ -489,7 +566,9 @@ async function runWithTimeout(
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(() => {
 					timedOut = true;
-					void userScriptQueueAnswers().then((answers) => {
+					// A script that went around the queue (scripting) did start: a plain timeout.
+					const check = lastPageScriptPath === "userScripts" ? userScriptQueueAnswers() : Promise.resolve(true);
+					void check.then((answers) => {
 						queueStuck = !answers;
 						reject(
 							new Error(
@@ -550,14 +629,20 @@ async function evalJs(args: Json, windowId: number, callId: string): Promise<Bro
 				: navigated
 					? `\n[page navigated during the eval → ${after.url}]`
 					: "";
+		const path = lastPageScriptPath;
+		const via =
+			path === "userScripts"
+				? ""
+				: `\n[ran via ${path} on this tab only: the add-on's userScripts queue in the browser does not answer${path === "interpreter (scripting)" ? "; interpreted JS is slower for heavy loops" + (world === "MAIN" ? ", and this page's CSP forbids eval in its own world, so page globals were not visible" : "") : ""}]`;
 		return {
-			content: [{ type: "text", text: limited + note }],
+			content: [{ type: "text", text: limited + note + via }],
 			details: {
 				tabId: id,
 				url: after?.url ?? tab.url,
 				navigated,
 				world: world === "MAIN" ? "main" : "isolated",
 				skillsInjected: skills.names,
+				scriptPath: path,
 			},
 		};
 	} finally {

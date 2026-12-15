@@ -434,7 +434,10 @@ async function assertSilentProcessDoesNotBlockPageScripts(
 		assert.notEqual(pids.frozen, pids.article, "the other site runs in its own process");
 		const titleIn = async (args: Record<string, unknown>): Promise<unknown> =>
 			JSON.parse(
-				textOf(await relay.call("browser_eval", { code: "return document.title", timeoutMs: 8000, ...args })),
+				// the value is the first line; a note such as "[ran via …]" may follow
+				textOf(await relay.call("browser_eval", { code: "return document.title", timeoutMs: 8000, ...args })).split(
+					"\n",
+				)[0] ?? "",
 			);
 		assert.equal(await titleIn({}), "Article");
 		execFileSync("kill", ["-STOP", String(pids.frozen)]);
@@ -451,18 +454,78 @@ async function assertSilentProcessDoesNotBlockPageScripts(
 		// what is stuck and what clears it, not "the page script was stopped".
 		await d.run(`void chrome.userScripts.configureWorld({ worldId: "stuck-probe", messaging: false }); return true;`);
 		await sleep(300);
-		await assert.rejects(
-			() => relay.call("browser_eval", { code: "return document.title", timeoutMs: 2000 }),
-			(err: unknown) => {
-				const msg = err instanceof Error ? err.message : String(err);
-				assert.match(
-					msg,
-					/the script never started: the browser's userScripts queue for this add-on does not answer/,
+		// Tom, 2026-12-15 (request 049545e2): "none of my requests have anything to do with this tab that isn't
+		// answering". With the add-on's userScripts queue stuck, page scripts still run on their own tab (scripting +
+		// interpreter / page world), at once, and say how they ran.
+		for (const world of ["isolated", "main"]) {
+			const started = Date.now();
+			const out = textOf(
+				await relay.call("browser_eval", {
+					code: "return document.title + '|' + (await Promise.resolve(7))",
+					timeoutMs: 8000,
+					world,
+				}),
+			);
+			assert.match(out, /^"Article\|7"/, `${world} world with the queue stuck: ${out}`);
+			assert.match(out, /\[ran via (interpreter|page world) \(scripting\) on this tab only/);
+			assert.ok(Date.now() - started < 5000, `answered quickly (${Date.now() - started} ms)`);
+		}
+		const page = textOf(await relay.call("browser_page", {}));
+		assert.match(page, /Article/, `browser_page with the queue stuck: ${page.slice(0, 300)}`);
+		// Overleaf sends CSP default-src 'none' (no script may run in the page's world, no eval anywhere): the
+		// interpreter still runs the agent's code there, in both worlds, and browser_download still returns bytes.
+		const strict = createServer((_req, res) => {
+			res.writeHead(200, {
+				"content-type": "text/html",
+				"content-security-policy": "base-uri 'none'; default-src 'none'; img-src 'self'",
+			});
+			res.end("<!doctype html><title>Strict CSP</title><p id=x>no scripts here</p>");
+		});
+		await new Promise<void>((resolve) => strict.listen(0, "127.0.0.3", () => resolve()));
+		try {
+			const strictUrl = `http://127.0.0.3:${(strict.address() as AddressInfo).port}/strict`; // listen(0) on TCP
+			await inChrome(
+				d,
+				`Services.wm.getMostRecentWindow("navigator:browser").gBrowser.addTab(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); return true;`,
+				[strictUrl],
+			);
+			const strictTab = await untilOk(
+				() =>
+					d.run(
+						`return chrome.tabs.query({ url: "http://127.0.0.3/*" }).then((t) => t[0]?.status === "complete" ? t[0].id : 0);`,
+					),
+				(v) => typeof v === "number" && v > 0,
+				20_000,
+				"the strict-CSP tab",
+			);
+			for (const world of ["isolated", "main"]) {
+				const out = textOf(
+					await relay.call("browser_eval", {
+						tabId: strictTab,
+						world,
+						timeoutMs: 8000,
+						code: "try { return document.querySelector('#x').textContent + '|' + (await Promise.resolve(1)); } finally { }",
+					}),
 				);
-				assert.match(msg, /unstick snippet in the Browser Console/);
-				return true;
-			},
-		);
+				assert.match(out, /^"no scripts here\|1"/, `strict CSP, ${world}: ${out}`);
+				assert.match(out, /ran via interpreter \(scripting\)/);
+			}
+			const dl = await relay.call("browser_download", {
+				tabId: strictTab,
+				code: "return new Blob([document.title], { type: 'text/plain' })",
+			});
+			const dd = isRecord(dl) && isRecord(dl.details) ? dl.details : {};
+			assert.equal(
+				Buffer.from(String(dd.dataBase64 ?? ""), "base64").toString("utf8"),
+				"Strict CSP",
+				`download: ${JSON.stringify(dl).slice(0, 300)}`,
+			);
+		} finally {
+			await inChrome(d, `${ZEN_TABS} const t = find("127.0.0.3"); if (t) g.removeTab(t); return true;`).catch(
+				() => undefined,
+			);
+			strict.close();
+		}
 		// Tom will not restart Zen (2026-12-15, request 130c1fa3): the Browser Console snippet releases the wait while
 		// the process is STILL silent, names it with its tabs, and page scripts run again.
 		const unstick = readFileSync(

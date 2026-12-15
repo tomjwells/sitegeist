@@ -27,6 +27,8 @@ const entryPoints = {
 	debug: join(packageRoot, "src/debug.ts"),
 	icons: join(packageRoot, "src/icons.ts"),
 	background: join(packageRoot, "src/background.ts"),
+	// injected into a tab only when the userScripts queue does not answer (src/page-interpreter.ts)
+	"page-interpreter": join(packageRoot, "src/page-interpreter.ts"),
 };
 
 // Swap pi-ai's static model registry for src/models-registry.ts (same API, mutable) so a fresh model
@@ -54,6 +56,24 @@ const PRIME = 'this.currentModel?.provider === "prime"';
 const srcImport = (names, file) =>
 	`import { ${names} } from ${JSON.stringify(join(packageRoot, file).replace(/\\/g, "/"))};`;
 const piWebUiPatches = [
+	{
+		// sval (src/page-interpreter.ts, the page-script path when the userScripts queue is stuck): its try statement
+		// let the finally block's completion replace the try/catch result even when the finally ended normally, so
+		// `try { return x } finally {}` returned undefined (sval 0.6.12; the wrapper of every browser_eval has one).
+		// A finally now replaces the result only when it ends abruptly itself (return / break / continue signal).
+		file: /[\\/]sval[\\/]dist[\\/]sval\.js$/,
+		imports: [],
+		replacements: [
+			{
+				find: "e.finalizer && (i = yield* ce(e.finalizer, t));",
+				replace: "if (e.finalizer) { const __sgF = yield* ce(e.finalizer, t); if (__sgF !== void 0) i = __sgF; }",
+			},
+			{
+				find: "e.finalizer && (i = fe(e.finalizer, t));",
+				replace: "if (e.finalizer) { const __sgF = fe(e.finalizer, t); if (__sgF !== void 0) i = __sgF; }",
+			},
+		],
+	},
 	{
 		// mini-lit CodeBlock: line numbers (Tom, 2026-11-21: "Can we have things like syntax highlighting and things like
 		// line numbers in sitegeist code blocks?"); src/utils/code-lines.ts, styles in src/app.css (.sg-code-*).
