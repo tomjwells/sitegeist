@@ -112,6 +112,7 @@ export interface PrimeQueuedItem {
 	text: string;
 	at: string;
 	error?: string;
+	held?: boolean;
 }
 
 function queuedItems(v: unknown): PrimeQueuedItem[] {
@@ -124,6 +125,7 @@ function queuedItems(v: unknown): PrimeQueuedItem[] {
 				text: e.text,
 				at: typeof e.at === "string" ? e.at : "",
 				...(typeof e.error === "string" && e.error ? { error: e.error } : {}),
+				...(e.held === true ? { held: true } : {}),
 			},
 		];
 	});
@@ -281,6 +283,44 @@ export async function primeQueue(
 }
 
 /** Take a waiting message out of the relay's queue. `found: false` when it already went in (or was never there). */
+/** Send a queued item now (relay 2026-12-16.1): mid-turn it steers, idle it goes in as a prompt. */
+export async function primeSendQueuedNow(
+	agentId: string,
+	sessionId: string,
+	itemId: string,
+): Promise<{ found: boolean; started: boolean; sent: boolean; steered: boolean }> {
+	const r = await request(
+		agentId,
+		"POST",
+		`/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+		undefined,
+		PROMPT_TIMEOUT_MS,
+	);
+	return {
+		found: r.found === true || r.sent === true,
+		started: r.started === true,
+		sent: r.sent === true,
+		steered: r.steered === true,
+	};
+}
+
+/** Hold a queued item back (it stays queued, the relay does not send it), or release it. */
+export async function primeHoldQueued(
+	agentId: string,
+	sessionId: string,
+	itemId: string,
+	held: boolean,
+): Promise<{ found: boolean; started: boolean }> {
+	const r = await request(
+		agentId,
+		"PATCH",
+		`/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+		{ held },
+		15_000,
+	);
+	return { found: r.found === true, started: r.started === true };
+}
+
 export async function primeDequeue(
 	agentId: string,
 	sessionId: string,

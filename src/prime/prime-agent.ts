@@ -38,11 +38,13 @@ import {
 	PrimeSocket,
 	primeCreateSession,
 	primeDequeue,
+	primeHoldQueued,
 	primeHydrate,
 	primeModels,
 	primePrompt,
 	primeQueue,
 	primeRpc,
+	primeSendQueuedNow,
 	primeTurn,
 	primeUploadFile,
 	primeUploadRaw,
@@ -443,6 +445,7 @@ export class PrimeRemoteAgent extends Agent {
 				state: "queued",
 				at: Date.parse(item.at) || Date.now(),
 				mode: "followUp",
+				...(item.held ? { held: true } : {}),
 			};
 			return withSendState(
 				mine ??
@@ -865,6 +868,67 @@ export class PrimeRemoteAgent extends Agent {
 		const attachments = attachmentsOf(bubble) ?? [];
 		this.discardSend(id);
 		return { text, attachments };
+	}
+
+	/**
+	 * Send now (Tom, 2026-12-16): the relay sends the queued item at once (a steer mid-turn). The bubble leaves the
+	 * shelf and waits in the chat for its echo like any sent message.
+	 */
+	async sendQueuedNow(id: string): Promise<void> {
+		const bubble = this.findSend(id);
+		const state = sendStateOf(bubble);
+		if (!bubble || !this.primeSessionId || state?.state !== "queued") return;
+		let r: { found: boolean; started: boolean; sent: boolean; steered: boolean };
+		try {
+			r = await primeSendQueuedNow(this.agentId, this.primeSessionId, id);
+		} catch (err) {
+			this.onNotice?.(`Not sent now: ${describeSendError(err)}. It is still queued.`);
+			return;
+		}
+		if (!r.sent) {
+			this.onNotice?.(r.started ? "It is already going in." : "It is no longer queued.");
+			if (!r.found && !r.started) this.discardSend(id);
+			return;
+		}
+		// The echo can arrive over the socket before this answer: then it has already replaced the bubble.
+		const current = this.findSend(id);
+		if (!current) return;
+		const sent = withSendState(current, undefined);
+		this.remote.messages = beforeQueued(
+			this.remote.messages.filter((m) => m !== current),
+			sent,
+		);
+		this.pendingEchoes.push(sent);
+		if (!r.steered) {
+			this.remote.isStreaming = true;
+			this.emitRemote({ type: "agent_start" });
+		} else this.emitRemote({ type: "turn_start" });
+		this.onStatusChange?.(this.status);
+	}
+
+	/** Hold back / release a queued message: held ones stay on the shelf and never go by themselves. */
+	async holdQueued(id: string, held: boolean): Promise<void> {
+		const bubble = this.findSend(id);
+		const state = sendStateOf(bubble);
+		if (!bubble || !this.primeSessionId || state?.state !== "queued") return;
+		const next: SendState = { ...state, held };
+		if (!held) delete next.held;
+		this.markSend(id, next); // at once; put back if the relay says no
+		this.emitRemote({ type: "turn_start" });
+		let r: { found: boolean; started: boolean };
+		try {
+			r = await primeHoldQueued(this.agentId, this.primeSessionId, id, held);
+		} catch (err) {
+			this.markSend(id, state);
+			this.emitRemote({ type: "turn_start" });
+			this.onNotice?.(`Could not reach the R730: ${describeSendError(err)}`);
+			return;
+		}
+		if (!r.found) {
+			this.markSend(id, state);
+			this.emitRemote({ type: "turn_start" });
+			this.onNotice?.(r.started ? "Too late: it has already gone in." : "It is no longer queued.");
+		}
 	}
 
 	/** Drop a failed message without sending it (the bubble's Discard). */

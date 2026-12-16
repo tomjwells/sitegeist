@@ -181,7 +181,7 @@ test(
 					const shelf = document.querySelector("sg-queue-shelf");
 					const editor = document.querySelector("message-editor");
 					return (
-						labels.join("|") === "Edit|Cancel" &&
+						labels.join("|") === "Send now|Hold|Edit|Cancel" &&
 						shelf?.nextElementSibling === editor &&
 						document.querySelector('sitegeist-user-message [data-send-state="queued"]') === null
 					);
@@ -285,8 +285,38 @@ test(
 				"queued after a reload, incl. the other browser's",
 			);
 
-			// 8. The turn ends: the relay sends each queued message in order; nothing is sent twice.
+			// 7b. Hold the laptop one (Tom, 2026-12-16): it stays on the shelf, marked held, with Release.
+			await page.click('sg-queue-shelf .sg-queued-item:last-child button:has-text("Hold")');
+			await until(
+				() =>
+					page.evaluate(() => {
+						const row = document.querySelector("sg-queue-shelf .sg-queued-item:last-child");
+						return `${row?.querySelector("span")?.textContent?.trim()}|${Array.from(
+							row?.querySelectorAll("button") ?? [],
+						)
+							.map((b) => b.textContent?.trim())
+							.join(",")}`;
+					}),
+				(t) => t === "Held|Send now,Release,Edit,Cancel",
+				15_000,
+				"held row",
+			);
+			await page.screenshot({ path: join(root, "tests/.out/queue-shelf-held.png") });
+
+			// 8. The turn ends: the relay sends the queued message, the held one stays; nothing is sent twice.
 			relay.endTurn();
+			await until(
+				() => view(page),
+				(x) =>
+					userBubbles(x).join("|") ===
+						"Use the red one. [sent]|Also check the Sources AND Help pages. [sent]|From the laptop. [queued]" &&
+					x.answers.some((a) => a.includes("Answer: Also check")),
+				20_000,
+				"the held one did not go",
+			);
+			assert.deepEqual(relay.queued(), ["From the laptop."]);
+			// 9. Send now on the held one: it goes at once.
+			await page.click('sg-queue-shelf .sg-queued-item button:has-text("Send now")');
 			v = await until(
 				() => view(page),
 				(x) =>

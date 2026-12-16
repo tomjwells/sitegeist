@@ -58,15 +58,19 @@ export class QueueShelf extends LitElement {
 				const send = sendStateOf(m);
 				const id = send?.id ?? "";
 				const pending = send?.state === "sending";
+				const held = send?.held === true;
+				const link = "shrink-0 text-muted-foreground hover:text-foreground underline-offset-2 hover:underline";
 				const files = attachmentCount(m);
 				const text = textOf(m).replace(/\s+/g, " ").trim() || (files > 0 ? "(attachment)" : "");
 				return html`<div class="sg-queued-item flex items-start gap-2 px-3 py-1.5 ${i > 0 ? "border-t border-border/60" : ""}" role="listitem" data-send-id=${id}>
-					<span class="shrink-0 pt-px text-muted-foreground tabular-nums" title=${pending ? "Queueing…" : "Queued: runs when the agent is free"}>${pending ? "…" : `${i + 1}.`}</span>
-					<span class="sg-queued-text min-w-0 flex-1 text-foreground/90 line-clamp-2 break-words" title=${text}>${text}${files > 0 && textOf(m).trim() ? html` <span class="text-muted-foreground">· ${files} file${files === 1 ? "" : "s"}</span>` : ""}</span>
+					<span class="shrink-0 pt-px text-muted-foreground tabular-nums" title=${pending ? "Queueing…" : held ? "Held: stays here until you send it or release it" : "Queued: runs when the agent is free"}>${pending ? "…" : held ? "Held" : `${i + 1}.`}</span>
+					<span class="sg-queued-text min-w-0 flex-1 ${held ? "text-muted-foreground" : "text-foreground/90"} line-clamp-2 break-words" title=${text}>${text}${files > 0 && textOf(m).trim() ? html` <span class="text-muted-foreground">· ${files} file${files === 1 ? "" : "s"}</span>` : ""}</span>
 					${
 						pending
 							? html`<span class="shrink-0 text-muted-foreground">Queueing…</span>`
-							: html`<button type="button" class="sg-queued-edit shrink-0 text-muted-foreground hover:text-foreground underline-offset-2 hover:underline" title="Take it out of the queue and put it back in the prompt box" @click=${() => this.act({ id, action: "edit" })}>Edit</button>
+							: html`<button type="button" class="sg-queued-now ${link}" title="Send it now: delivered into the running turn at the next step" @click=${() => this.act({ id, action: "send-now" })}>Send now</button>
+							<button type="button" class="${held ? "sg-queued-release" : "sg-queued-hold"} ${link}" title=${held ? "Release: it goes when the agent is free, in its place in the queue" : "Hold back: it stays here and does not go when the turn ends"} @click=${() => this.act({ id, action: held ? "release" : "hold" })}>${held ? "Release" : "Hold"}</button>
+							<button type="button" class="sg-queued-edit shrink-0 text-muted-foreground hover:text-foreground underline-offset-2 hover:underline" title="Take it out of the queue and put it back in the prompt box" @click=${() => this.act({ id, action: "edit" })}>Edit</button>
 							<button type="button" class="sg-queued-cancel shrink-0 text-muted-foreground hover:text-destructive underline-offset-2 hover:underline" title="Remove it from the queue" @click=${() => this.act({ id, action: "cancel" })}>Cancel</button>`
 					}
 				</div>`;

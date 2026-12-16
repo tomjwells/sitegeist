@@ -24,6 +24,8 @@ export interface SendState {
 	error?: string;
 	/** When the last attempt started (ms since epoch). */
 	at: number;
+	/** Queued but held back (Tom, 2026-12-16): stays on the shelf, the relay does not send it when the turn ends. */
+	held?: boolean;
 	/** While big files go up (raw uploads): "video.mp4 45% (120 of 260 MB)". */
 	progress?: string;
 }
@@ -45,6 +47,7 @@ export function sendStateOf(message: unknown): SendState | undefined {
 		...(r.mode === "followUp" ? { mode: "followUp" as const } : {}),
 		...(r.hold === true ? { hold: true } : {}),
 		...(typeof r.progress === "string" && r.progress ? { progress: r.progress } : {}),
+		...(r.held === true ? { held: true } : {}),
 	};
 }
 
@@ -84,14 +87,20 @@ export function takeNextSendMode(): "followUp" | undefined {
 export const SEND_ACTION_EVENT = "sg-send-action";
 export interface SendActionDetail {
 	id: string;
-	action: "retry" | "discard" | "cancel" | "edit";
+	action: "retry" | "discard" | "cancel" | "edit" | "send-now" | "hold" | "release";
 }
 export function sendActionOf(event: Event): SendActionDetail | undefined {
 	const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
 	if (typeof detail !== "object" || detail === null) return undefined;
 	const d = detail as Record<string, unknown>;
 	return typeof d.id === "string" &&
-		(d.action === "retry" || d.action === "discard" || d.action === "cancel" || d.action === "edit")
+		(d.action === "retry" ||
+			d.action === "discard" ||
+			d.action === "cancel" ||
+			d.action === "edit" ||
+			d.action === "send-now" ||
+			d.action === "hold" ||
+			d.action === "release")
 		? { id: d.id, action: d.action }
 		: undefined;
 }

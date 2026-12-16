@@ -90,7 +90,14 @@ export interface StandInRelay {
 	/** Send the bridge's echo of accepted prompts that were held back (swallowPrompt) over the open sockets. */
 	flushEchoes(): void;
 	/** Panel attachments the relay got: base64 POST …/files and streamed POST …/files/raw (any file, 2026-12-13). */
-	uploads: Array<{ route: "files" | "raw"; filename: string; mime: string; bytes: number; declared?: number; path: string }>;
+	uploads: Array<{
+		route: "files" | "raw";
+		filename: string;
+		mime: string;
+		bytes: number;
+		declared?: number;
+		path: string;
+	}>;
 	/** A browser_* tool call from the R730; resolves with the panel's result, throws on a failed call. */
 	call(tool: string, args?: Record<string, unknown>): Promise<unknown>;
 	close(): void;
@@ -206,10 +213,13 @@ export async function startStandInRelay(
 	let offset = 0;
 	let created = 0;
 	let busy = false; // a turn is running (startTurn .. endTurn)
-	const queue: Array<{ id: string; text: string; message: string; at: string }> = []; // the relay's queue, in order
+	const queue: Array<{ id: string; text: string; message: string; at: string; held?: boolean }> = []; // the relay's queue, in order
 	/** The relay's feeder: each waiting item goes in as its own turn, in order, while the session is idle. */
 	const runQueued = (): void => {
-		for (const item of queue.splice(0)) {
+		// held items stay (relay 2026-12-16.1); the rest run in order
+		const ready = queue.filter((i) => i.held !== true);
+		for (const item of ready) queue.splice(queue.indexOf(item), 1);
+		for (const item of ready) {
 			accepted.set(item.id, new Date().toISOString());
 			prompts.push({ message: item.message, clientMessageId: item.id });
 			const answer = assistant(`Answer: ${item.message.slice(item.message.lastIndexOf("\n") + 1)}`);
@@ -335,7 +345,7 @@ export async function startStandInRelay(
 						sessionActions: { queuedCount: 0, steering: [], followUps: [] },
 					},
 					messages: history,
-					queue: queue.map((i) => ({ id: i.id, text: i.text, at: i.at })),
+					queue: queue.map((i) => ({ id: i.id, text: i.text, at: i.at, ...(i.held ? { held: true } : {}) })),
 					...(runState.runs ?? {}),
 					...(turnState.turn ? { turn: turnState.turn } : {}),
 				}),
@@ -362,10 +372,18 @@ export async function startStandInRelay(
 			// The real relay streams the body to the bridge's /files/raw; the stand-in counts the bytes.
 			const q = new URL(url, "http://x").searchParams;
 			let bytes = 0;
-			for await (const chunk of req) bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+			for await (const chunk of req)
+				bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
 			const filename = q.get("filename") ?? "";
 			const path = `/home/vscode/inbox/telegram/${sessionId}/${q.get("turnId") ?? "t"}/${filename.replace(/ /g, "-")}`;
-			uploads.push({ route: "raw", filename, mime: q.get("mime") ?? "", bytes, declared: Number(q.get("bytes")), path });
+			uploads.push({
+				route: "raw",
+				filename,
+				mime: q.get("mime") ?? "",
+				bytes,
+				declared: Number(q.get("bytes")),
+				path,
+			});
 			res.end(JSON.stringify({ ok: true, path, bytes, filename, mime: q.get("mime") }));
 		} else if (url === `${session}/files` && req.method === "POST") {
 			const chunks: Buffer[] = [];
@@ -375,8 +393,16 @@ export async function startStandInRelay(
 			const filename = typeof body.filename === "string" ? body.filename : "";
 			const data = typeof body.dataBase64 === "string" ? body.dataBase64 : "";
 			const path = `/home/vscode/inbox/telegram/${sessionId}/t/${filename.replace(/ /g, "-")}`;
-			uploads.push({ route: "files", filename, mime: String(body.mime ?? ""), bytes: Buffer.from(data, "base64").length, path });
-			res.end(JSON.stringify({ ok: true, path, bytes: Buffer.from(data, "base64").length, filename, mime: body.mime }));
+			uploads.push({
+				route: "files",
+				filename,
+				mime: String(body.mime ?? ""),
+				bytes: Buffer.from(data, "base64").length,
+				path,
+			});
+			res.end(
+				JSON.stringify({ ok: true, path, bytes: Buffer.from(data, "base64").length, filename, mime: body.mime }),
+			);
 		} else if (url === `${session}/artifacts`) {
 			res.end(JSON.stringify({ ok: true, artifacts: [] }));
 		} else if (url === `${session}/prompt`) {
@@ -422,7 +448,12 @@ export async function startStandInRelay(
 			res.end(JSON.stringify({ ok: true, id: `bridge-${prompts.length}` }));
 			echo(text);
 		} else if (url === `${session}/queue` && req.method === "GET") {
-			res.end(JSON.stringify({ ok: true, queue: queue.map((i) => ({ id: i.id, text: i.text, at: i.at })) }));
+			res.end(
+				JSON.stringify({
+					ok: true,
+					queue: queue.map((i) => ({ id: i.id, text: i.text, at: i.at, ...(i.held ? { held: true } : {}) })),
+				}),
+			);
 		} else if (url === `${session}/queue` && req.method === "POST") {
 			// The relay's queue, in front of prime: waits while a turn runs, goes in as a plain prompt when idle.
 			const chunks: Buffer[] = [];
@@ -444,6 +475,41 @@ export async function startStandInRelay(
 			if (!queue.some((i) => i.id === id)) queue.push(item);
 			res.end(JSON.stringify({ ok: true, queued: true, position: queue.findIndex((i) => i.id === id) + 1 }));
 			if (!busy) runQueued();
+		} else if (url.startsWith(`${session}/queue/`) && req.method === "PATCH") {
+			const id = decodeURIComponent(url.slice(`${session}/queue/`.length));
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+			const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+			const item = queue.find((i) => i.id === id);
+			if (!item || !isRecord(parsed) || typeof parsed.held !== "boolean") {
+				res.end(JSON.stringify({ ok: true, found: false, started: accepted.has(id) }));
+				return;
+			}
+			item.held = parsed.held;
+			res.end(JSON.stringify({ ok: true, found: true, held: parsed.held }));
+			if (!busy && !parsed.held) runQueued();
+		} else if (url.startsWith(`${session}/queue/`) && req.method === "POST") {
+			// Send now: steer mid-turn (echoed at once here), else a prompt that runs.
+			const id = decodeURIComponent(url.slice(`${session}/queue/`.length));
+			const item = queue.find((i) => i.id === id);
+			if (!item) {
+				res.end(JSON.stringify({ ok: true, found: false, started: accepted.has(id) }));
+				return;
+			}
+			queue.splice(queue.indexOf(item), 1);
+			accepted.set(id, new Date().toISOString());
+			if (busy) {
+				prompts.push({ message: item.message, clientMessageId: id, streamingBehavior: "steer" });
+				history.push(user(item.message));
+				res.end(JSON.stringify({ ok: true, found: true, sent: true, steered: true, queue: [] }));
+				emit([{ type: "message_end", message: user(item.message) }]);
+				return;
+			}
+			res.end(JSON.stringify({ ok: true, found: true, sent: true, steered: false, queue: [] }));
+			item.held = false;
+			queue.unshift(item);
+			accepted.delete(id);
+			runQueued();
 		} else if (url.startsWith(`${session}/queue/`) && req.method === "DELETE") {
 			const id = decodeURIComponent(url.slice(`${session}/queue/`.length));
 			const at = queue.findIndex((i) => i.id === id);

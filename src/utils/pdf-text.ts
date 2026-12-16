@@ -24,7 +24,8 @@ export async function fetchPdfText(url: string, signal?: AbortSignal): Promise<P
 	if (declared > MAX_PDF_BYTES) throw new Error(`PDF is ${declared} bytes; limit ${MAX_PDF_BYTES}`);
 	const bytes = new Uint8Array(await response.arrayBuffer());
 	if (!looksLikePdf(bytes)) return undefined;
-	if (!GlobalWorkerOptions.workerSrc) GlobalWorkerOptions.workerSrc = chrome.runtime.getURL("pdfjs-dist/build/pdf.worker.min.mjs");
+	if (!GlobalWorkerOptions.workerSrc)
+		GlobalWorkerOptions.workerSrc = chrome.runtime.getURL("pdfjs-dist/build/pdf.worker.min.mjs");
 	const doc = await getDocument({ data: bytes }).promise;
 	try {
 		const pages: string[] = [];
@@ -32,7 +33,9 @@ export async function fetchPdfText(url: string, signal?: AbortSignal): Promise<P
 			const page = await doc.getPage(n);
 			const content = await page.getTextContent();
 			// pdfjs types items as TextItem | TextMarkedContent; only TextItem carries str/hasEOL, which joinTextItems reads optionally.
-			pages.push(`--- page ${n} ---\n${joinTextItems(content.items as ReadonlyArray<{ str?: string; hasEOL?: boolean }>)}`);
+			pages.push(
+				`--- page ${n} ---\n${joinTextItems(content.items as ReadonlyArray<{ str?: string; hasEOL?: boolean }>)}`,
+			);
 		}
 		return { text: pages.join("\n\n"), pages: doc.numPages, bytes: bytes.length };
 	} finally {

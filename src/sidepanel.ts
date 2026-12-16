@@ -258,6 +258,9 @@ document.addEventListener(SEND_ACTION_EVENT, (event: Event) => {
 	const prime = agent;
 	if (action.action === "retry") prime.retrySend(action.id);
 	else if (action.action === "discard") prime.discardSend(action.id);
+	else if (action.action === "send-now") void prime.sendQueuedNow(action.id);
+	else if (action.action === "hold" || action.action === "release")
+		void prime.holdQueued(action.id, action.action === "hold");
 	else {
 		const editing = action.action === "edit";
 		void prime.cancelQueued(action.id).then((was) => {
