@@ -132,6 +132,24 @@ test(
 			assert.ok(panelTab, "panel tab");
 			const homeWindow = panelTab.windowId;
 
+			// 0. browser_eval that only changes the #fragment (an in-app route, IBKR's #!#<id>; Cassian 2052ef5c): same
+			//    document, the result is kept and the note says so, not "page navigated".
+			const hashEval = await relay.call("browser_eval", {
+				tabId: article,
+				code: "location.hash = '#!#abc'; await new Promise((r) => setTimeout(r, 300)); return 42;",
+			});
+			const hashText = textOf(hashEval);
+			assert.match(
+				hashText,
+				/^42\n\[in-page route changed during the eval \(same document\) → .*#!#abc\]/,
+				hashText,
+			);
+			assert.doesNotMatch(hashText, /page navigated/);
+			await relay.call("browser_eval", {
+				tabId: article,
+				code: "history.replaceState(null, '', location.pathname); return 1;",
+			});
+
 			// 1. Move two tabs into a new window, then the third into it.
 			const moved = await relay.call("browser_tab_action", {
 				action: "move",

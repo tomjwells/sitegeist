@@ -485,6 +485,8 @@ export async function cancelBrowserCall(id: string): Promise<void> {
 /** Prefix of a wrapped script's error result. JSON output never starts with a NUL, so it cannot collide with a value. */
 const PAGE_ERROR_TAG = "\u0000sitegeist-page-error:";
 
+const withoutHash = (url: string | undefined): string => (url ?? "").replace(/#.*$/, "");
+
 function wrapEval(code: string, skillLibrary: string, key: string): string {
 	// Body of an async function; the result is JSON-serialised in-page so odd objects cannot break the bridge.
 	// Cancellation: `setTimeout` is shadowed inside the wrapper so every pending wait can be cleared when the
@@ -623,8 +625,12 @@ async function evalJs(args: Json, windowId: number, callId: string): Promise<Bro
 		const limited = out.length > 60_000 ? `${out.slice(0, 60_000)}\n[truncated: ${out.length} chars]` : out;
 		const after = await chrome.tabs.get(id).catch(() => undefined);
 		const navigated = after?.url !== undefined && after.url !== tab.url;
-		const note =
-			navigated && (raw === undefined || raw === null)
+		// Only the #fragment changed (an in-app route such as IBKR's #!#<id>): same document, nothing was lost
+		// (2026-12-16, Cassian 2052ef5c). Reported as such, not as a navigation.
+		const sameDocument = navigated && withoutHash(after?.url) === withoutHash(tab.url);
+		const note = sameDocument
+			? `\n[in-page route changed during the eval (same document) → ${after?.url ?? ""}]`
+			: navigated && (raw === undefined || raw === null)
 				? `\n[page navigated during the eval: ${tab.url ?? ""} → ${after.url}; the script's context was torn down so its result was lost — re-run against the new page, or pass \`urls\` to let the extension drive the navigation]`
 				: navigated
 					? `\n[page navigated during the eval → ${after.url}]`
@@ -639,7 +645,7 @@ async function evalJs(args: Json, windowId: number, callId: string): Promise<Bro
 			details: {
 				tabId: id,
 				url: after?.url ?? tab.url,
-				navigated,
+				navigated: navigated && !sameDocument,
 				world: world === "MAIN" ? "main" : "isolated",
 				skillsInjected: skills.names,
 				scriptPath: path,
