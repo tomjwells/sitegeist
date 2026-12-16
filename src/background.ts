@@ -89,6 +89,12 @@ function createMenus(): void {
 			documentUrlPatterns: [chrome.runtime.getURL("sidepanel.html*")],
 		});
 		chrome.contextMenus.create({
+			id: "sg-copy-latex",
+			title: "Copy as LaTeX",
+			contexts: ["selection"],
+			documentUrlPatterns: [chrome.runtime.getURL("sidepanel.html*")],
+		});
+		chrome.contextMenus.create({
 			id: OPEN_BESIDE_MENU_ID,
 			title: "Open sitegeist next to this page",
 			contexts: ["action"],

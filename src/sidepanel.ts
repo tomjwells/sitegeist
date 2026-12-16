@@ -131,8 +131,9 @@ import {
 } from "./utils/target-tab.js";
 import "./utils/i18n-extension.js";
 import "./utils/live-reload.js";
+import { installSelectionCopyBar } from "./components/SelectionCopyBar.js";
 import { proxyToken, syncWithServer } from "./sync.js";
-import { selectionToMarkdown } from "./utils/selection-markdown.js";
+import { selectionToLatex, selectionToMarkdown } from "./utils/selection-markdown.js";
 
 // Register custom message renderers
 registerNavigationRenderer();
@@ -160,16 +161,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // Context menu "Copy as Markdown" (item created in background.ts): every open side panel hears the click,
 // so act only when this window is the one clicked in and actually has a selection.
 chrome.contextMenus?.onClicked.addListener((info, tab) => {
-	if (info.menuItemId !== "sg-copy-markdown") return;
+	if (info.menuItemId !== "sg-copy-markdown" && info.menuItemId !== "sg-copy-latex") return;
 	if (tab && tab.windowId >= 0 && tab.windowId !== currentWindowId) return;
 	const ownTab = panelTab();
 	if (ownTab !== undefined && tab?.id !== ownTab) return; // a panel tab copies only what was clicked in it
 	const selection = window.getSelection();
 	if (!selection || selection.isCollapsed) return;
-	const markdown = selectionToMarkdown(selection) || info.selectionText || "";
-	if (!markdown) return;
-	navigator.clipboard.writeText(markdown).catch((err) => console.error("[Sidepanel] Copy as Markdown failed:", err));
+	const convert = info.menuItemId === "sg-copy-latex" ? selectionToLatex : selectionToMarkdown;
+	const text = convert(selection) || info.selectionText || "";
+	if (!text) return;
+	navigator.clipboard.writeText(text).catch((err) => console.error("[Sidepanel] Copy selection failed:", err));
 });
+installSelectionCopyBar();
 
 // ============================================================================
 // STORAGE SETUP

@@ -195,6 +195,9 @@ const piWebUiPatches = [
 		imports: [
 			// a running tool call: live card (src/components/RunningTool.ts, Tom 2026-11-15)
 			`import { toolFrame as __sgToolFrame } from ${JSON.stringify(join(packageRoot, "src/components/RunningTool.ts").replace(/\\/g, "/"))};`,
+
+			// footer "Copy answer as LaTeX" (src/components/CopyLatexButton.ts, Tom 2026-12-16)
+			`import ${JSON.stringify(join(packageRoot, "src/components/CopyLatexButton.ts").replace(/\\/g, "/"))};`,
 		],
 		replacements: [
 			{
@@ -220,7 +223,7 @@ const piWebUiPatches = [
 					"				${!this.isStreaming && (this.message.usage || sgMarkdown)\n" +
 					'            ? html ` <div class="px-4 mt-1 text-xs text-muted-foreground flex items-center gap-1 min-h-6">' +
 					'${this.message.usage ? (this.onCostClick ? html `<span class="cursor-pointer hover:text-foreground transition-colors" @click=${this.onCostClick}>${formatUsage(this.message.usage)}</span>` : html `<span>${formatUsage(this.message.usage)}</span>`) : ""}' +
-					'${sgMarkdown ? html `<copy-button class="sg-copy-md [&>button]:!h-6 [&>button]:!w-6 [&>button]:!p-0 [&>button]:!bg-transparent [&>button]:hover:!bg-accent [&>button]:text-muted-foreground [&>button]:hover:text-foreground" .text=${sgMarkdown} title="Copy answer as Markdown"></copy-button><sg-speak-button .text=${sgMarkdown}></sg-speak-button>` : ""}' +
+					'${sgMarkdown ? html `<copy-button class="sg-copy-md [&>button]:!h-6 [&>button]:!w-6 [&>button]:!p-0 [&>button]:!bg-transparent [&>button]:hover:!bg-accent [&>button]:text-muted-foreground [&>button]:hover:text-foreground" .text=${sgMarkdown} title="Copy answer as Markdown"></copy-button><sg-copy-latex></sg-copy-latex><sg-speak-button .text=${sgMarkdown}></sg-speak-button>` : ""}' +
 					"</div> `\n" +
 					'            : ""}\n',
 			},
