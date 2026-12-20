@@ -157,7 +157,7 @@ test(
 				15_000,
 				"two send buttons",
 			);
-			assert.equal(v.placeholder, "Enter steers now · Alt+Enter queues it for after this turn");
+			assert.equal(v.placeholder, "Enter steers · Alt+Enter queues · Alt+Shift+Enter holds");
 
 			// 2. The queue button: the relay queues it; it waits on the shelf above the prompt box with Edit and Cancel.
 			await page.click("message-editor .sg-queue-send");

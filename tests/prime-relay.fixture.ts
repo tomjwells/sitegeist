@@ -488,6 +488,7 @@ export async function startStandInRelay(
 				text: typeof body.text === "string" ? body.text : "",
 				message: typeof body.message === "string" ? body.message : "",
 				at: new Date().toISOString(),
+				...(body.held === true ? { held: true } : {}), // relay 2026-12-20.3: queued as held in one step
 			};
 			if (!queue.some((i) => i.id === id)) queue.push(item);
 			res.end(JSON.stringify({ ok: true, queued: true, position: queue.findIndex((i) => i.id === id) + 1 }));

@@ -276,9 +276,11 @@ export async function primeQueue(
 	text: string,
 	message: string,
 	images?: Json[],
+	held = false,
 ): Promise<Json> {
 	const body: Json = { clientMessageId, text, message };
 	if (images && images.length > 0) body.images = images;
+	if (held) body.held = true; // relay 2026-12-20.3: queued as held in one step, so it never goes by itself
 	return request(agentId, "POST", `/sessions/${encodeURIComponent(sessionId)}/queue`, body, PROMPT_TIMEOUT_MS);
 }
 

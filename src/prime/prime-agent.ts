@@ -835,7 +835,10 @@ export class PrimeRemoteAgent extends Agent {
 	}
 
 	override async prompt(input: string | AgentMessage | AgentMessage[], images?: ImageContent[]): Promise<void> {
-		const mode = takeNextSendMode(); // Queue / Alt+Enter: wait for the turn to end instead of steering it
+		// Queue / Alt+Enter: wait for the turn to end instead of steering it. Hold / Alt+Shift+Enter: onto the shelf, held.
+		const marked = takeNextSendMode();
+		const mode = marked?.mode;
+		const held = marked?.held === true;
 		const { text, imageBlocks, attachments, optimistic } = this.composePrompt(input, images);
 		if (!text.trim() && imageBlocks.length === 0 && attachments.length === 0) return;
 		// The bubble shows at once, marked "sending" until the R730 has it. The id travels with the prompt; a retry
@@ -846,7 +849,13 @@ export class PrimeRemoteAgent extends Agent {
 		// draw guidance), chosen by "no messages yet".
 		const context = await this.tabContext().catch(() => "");
 		this.sendPayloads.set(id, { text, imageBlocks, attachments, context });
-		const bubble = withSendState(optimistic, { id, state: "sending", at: Date.now(), ...(mode ? { mode } : {}) });
+		const bubble = withSendState(optimistic, {
+			id,
+			state: "sending",
+			at: Date.now(),
+			...(mode ? { mode } : {}),
+			...(held ? { held: true } : {}),
+		});
 		// A queued message joins the queue at the very bottom; anything else goes above the queued ones.
 		this.remote.messages = mode ? [...this.remote.messages, bubble] : beforeQueued(this.remote.messages, bubble);
 		await this.deliver(id);
@@ -995,7 +1004,8 @@ export class PrimeRemoteAgent extends Agent {
 		}
 		this.delivering.add(id);
 		const mode = sendStateOf(current)?.mode;
-		const modeField = mode ? { mode } : {};
+		const held = mode === "followUp" && sendStateOf(current)?.held === true; // sent as held: kept through retries
+		const modeField = { ...(mode ? { mode } : {}), ...(held ? { held: true } : {}) };
 		this.markSend(id, { id, state: "sending", at: Date.now(), ...modeField });
 		// Sent while a turn is running = steering, like a Telegram message mid-turn: delivered at the next
 		// tool boundary (bridge streamingBehavior "steer"); the turn keeps going. Queue / Alt+Enter = "followUp":
@@ -1035,14 +1045,14 @@ export class PrimeRemoteAgent extends Agent {
 			}
 			const images = payload.modelImages && payload.modelImages.length > 0 ? payload.modelImages : undefined;
 			const reply = queueing
-				? await primeQueue(this.agentId, sessionId, id, payload.text, payload.outbound, images)
+				? await primeQueue(this.agentId, sessionId, id, payload.text, payload.outbound, images, held)
 				: await primePrompt(this.agentId, sessionId, payload.outbound, images, steering ? "steer" : undefined, id);
 			// Accepted. A queued one waits in the relay's queue (bottom of the chat, "Queued") until its echo arrives;
 			// queued:false means the relay had already sent it (a repeat after a reload).
 			// A steer the agent took into its queue is "unread" until its echo arrives: it can still be taken back (pi).
 			const accepted: SendState | undefined =
 				queueing && reply.queued !== false
-					? { id, state: "queued", at: Date.now(), mode: "followUp" }
+					? { id, state: "queued", at: Date.now(), mode: "followUp", ...(held ? { held: true } : {}) }
 					: steering && reply.queued !== true && this.harness === "pi"
 						? { id, state: "unread", at: Date.now() }
 						: undefined;

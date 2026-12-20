@@ -81,13 +81,26 @@ export const isQueued = (message: AgentMessage): boolean => sendStateOf(message)
  * text) cannot turn a later Enter into a queued message.
  */
 let nextSendQueued = 0;
+let nextSendHeld = false;
 export function markNextSendQueued(): void {
 	nextSendQueued = Date.now();
+	nextSendHeld = false;
 }
-export function takeNextSendMode(): "followUp" | undefined {
+/**
+ * Hold (Alt+Shift+Enter or the Hold button; Tom, 2026-12-20: "it would be nicer actually to just send it direct in the
+ * hold mode"): the message goes straight onto the queue shelf as held, mid-turn or idle, and stays there until Send
+ * now or Release.
+ */
+export function markNextSendHeld(): void {
+	nextSendQueued = Date.now();
+	nextSendHeld = true;
+}
+export function takeNextSendMode(): { mode: "followUp"; held: boolean } | undefined {
 	const marked = nextSendQueued;
+	const held = nextSendHeld;
 	nextSendQueued = 0;
-	return marked > 0 && Date.now() - marked < 2000 ? "followUp" : undefined;
+	nextSendHeld = false;
+	return marked > 0 && Date.now() - marked < 2000 ? { mode: "followUp", held } : undefined;
 }
 
 /** DOM event the user bubble dispatches for its Retry / Discard / Edit / Cancel buttons; the side panel routes it to the agent. */

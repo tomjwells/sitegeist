@@ -105,12 +105,15 @@ const piWebUiPatches = [
 			`import { thinkingOptionsFor as __thinkingOptionsFor } from ${JSON.stringify(join(packageRoot, "src/thinking-options.ts").replace(/\\/g, "/"))};`,
 			`import { connectPromptDraft, disconnectPromptDraft, rememberPromptDraft } from ${JSON.stringify(join(packageRoot, "src/storage/prompt-drafts.ts").replace(/\\/g, "/"))};`,
 			`import { connectDraftAttachments, disconnectDraftAttachments, rememberDraftAttachments } from ${JSON.stringify(join(packageRoot, "src/storage/draft-attachments.ts").replace(/\\/g, "/"))};`,
-			srcImport("markNextSendQueued as __sgMarkNextSendQueued", "src/prime/send-state.ts"),
+			srcImport(
+				"markNextSendQueued as __sgMarkNextSendQueued, markNextSendHeld as __sgMarkNextSendHeld",
+				"src/prime/send-state.ts",
+			),
 			srcImport(
 				"loadPanelAttachment as __sgLoadPanelAttachment, RAW_FILE_MAX_BYTES as __SG_RAW_FILE_MAX_BYTES",
 				"src/attachments/raw-files.ts",
 			),
-			'import { ListEnd as __SgListEnd } from "lucide";',
+			'import { ListEnd as __SgListEnd, Hand as __SgHand } from "lucide";',
 		],
 		replacements: [
 			{
@@ -168,7 +171,12 @@ const piWebUiPatches = [
 			{
 				// Mid-turn in a prime session: Enter steers, Alt+Enter queues for after the turn (Tom, 2026-10-25).
 				find: "if (!this.isStreaming && !this.processingFiles && (this.value.trim() || this.attachments.length > 0)) {\n                    this.handleSend();",
-				replace: `if ((!this.isStreaming || ${PRIME}) && !this.processingFiles && (this.value.trim() || this.attachments.length > 0)) {\n                    if (e.altKey && this.isStreaming) __sgMarkNextSendQueued();\n                    this.handleSend();`,
+				replace: `if ((!this.isStreaming || ${PRIME}) && !this.processingFiles && (this.value.trim() || this.attachments.length > 0)) {\n                    if (e.altKey && e.shiftKey && ${PRIME}) __sgMarkNextSendHeld();\n                    else if (e.altKey && this.isStreaming) __sgMarkNextSendQueued();\n                    this.handleSend();`,
+			},
+			{
+				// Alt+Shift+Enter = Hold (2026-12-20): straight onto the queue shelf, held. Shift+Enter alone stays a new line.
+				find: 'if (e.key === "Enter" && !e.shiftKey) {\n                e.preventDefault();',
+				replace: `if (e.key === "Enter" && (!e.shiftKey || (e.altKey && ${PRIME}))) {\n                e.preventDefault();`,
 			},
 			{
 				// Stop: named, and it says what happens to messages the agent has not read yet (2026-12-20)
@@ -177,8 +185,16 @@ const piWebUiPatches = [
 					'onClick: this.onAbort,\n                children: icon(Square, "sm"),\n                title: "Stop the turn. Messages the agent has not read yet come back to this box",\n                className: "h-8 w-8 sg-stop",',
 			},
 			{
+				// idle footer: prime chats get Hold next to Send (2026-12-20)
+				find: '            : html `\n\t\t\t\t\t\t\t\t\t${Button({\n                variant: "ghost",\n                size: "icon",\n                onClick: this.handleSend,',
+				replace:
+					"            : html `\n\t\t\t\t\t\t\t\t\t${" +
+					PRIME +
+					' && !this.processingFiles && (this.value.trim() || this.attachments.length > 0) ? html `${Button({ variant: "ghost", size: "icon", onClick: () => { __sgMarkNextSendHeld(); this.handleSend(); }, title: "Hold: keep it on the shelf, not sent until you release it or press Send now (Alt+Shift+Enter)", children: icon(__SgHand, "sm"), className: "h-8 w-8 sg-hold-send" })}` : ""}\n\t\t\t\t\t\t\t\t\t${Button({\n                variant: "ghost",\n                size: "icon",\n                onClick: this.handleSend,',
+			},
+			{
 				find: 'placeholder=${i18n("Type a message...")}',
-				replace: `placeholder=\${this.isStreaming && ${PRIME} ? "Enter steers now · Alt+Enter queues it for after this turn" : i18n("Type a message...")}`,
+				replace: `placeholder=\${this.isStreaming && ${PRIME} ? "Enter steers · Alt+Enter queues · Alt+Shift+Enter holds" : i18n("Type a message...")}`,
 			},
 			{
 				// streaming footer: prime sessions get a steer-send button next to the stop button
@@ -186,7 +202,7 @@ const piWebUiPatches = [
 				replace:
 					"${this.isStreaming\n            ? html `\n\t\t\t\t\t\t\t\t\t${" +
 					PRIME +
-					' && (this.value.trim() || this.attachments.length > 0) ? html `${Button({ variant: "ghost", size: "icon", onClick: () => { __sgMarkNextSendQueued(); this.handleSend(); }, title: "Queue: send when this turn ends (Alt+Enter)", children: icon(__SgListEnd, "sm"), className: "h-8 w-8 sg-queue-send" })}${Button({ variant: "ghost", size: "icon", onClick: this.handleSend, title: "Steer: deliver this now, mid-turn (Enter)", children: html `<div style="transform: rotate(-45deg)">${icon(Send, "sm")}</div>`, className: "h-8 w-8 sg-steer-send" })}` : ""}\n\t\t\t\t\t\t\t\t\t${Button({\n                variant: "ghost",\n                size: "icon",\n                onClick: this.onAbort,',
+					' && (this.value.trim() || this.attachments.length > 0) ? html `${Button({ variant: "ghost", size: "icon", onClick: () => { __sgMarkNextSendHeld(); this.handleSend(); }, title: "Hold: keep it on the shelf, not sent until you release it or press Send now (Alt+Shift+Enter)", children: icon(__SgHand, "sm"), className: "h-8 w-8 sg-hold-send" })}${Button({ variant: "ghost", size: "icon", onClick: () => { __sgMarkNextSendQueued(); this.handleSend(); }, title: "Queue: send when this turn ends (Alt+Enter)", children: icon(__SgListEnd, "sm"), className: "h-8 w-8 sg-queue-send" })}${Button({ variant: "ghost", size: "icon", onClick: this.handleSend, title: "Steer: deliver this now, mid-turn (Enter)", children: html `<div style="transform: rotate(-45deg)">${icon(Send, "sm")}</div>`, className: "h-8 w-8 sg-steer-send" })}` : ""}\n\t\t\t\t\t\t\t\t\t${Button({\n                variant: "ghost",\n                size: "icon",\n                onClick: this.onAbort,',
 			},
 		],
 	},
