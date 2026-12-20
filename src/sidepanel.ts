@@ -115,7 +115,18 @@ import {
 } from "./tools/repl/runtime-providers.js";
 import { hasSidePanelApi, isFirefoxExtension, sidebarActionApi } from "./utils/browser-compat.js";
 import { draftHandoffKey } from "./utils/open-beside.js";
-import { PANEL_PLACE_KEY, type PanelPlace, parsePanelPlace, queryToRestore, samePlace } from "./utils/panel-place.js";
+import {
+	PANEL_PLACE_KEY,
+	type PanelPlace,
+	parsePanelPlace,
+	queryToRestore,
+	SIDEBAR_HEARTBEAT_MS,
+	samePlace,
+	sidebarLastAlive,
+	sidebarPlaceKey,
+	sidebarQueryToRestore,
+	staleSidebarPlaceKeys,
+} from "./utils/panel-place.js";
 import type { AcquireLockMessage } from "./utils/port.js";
 import * as port from "./utils/port.js";
 import {
@@ -451,6 +462,11 @@ const isRealSidePanel = (): boolean => hasSidePanelApi() && !panelHostIsTab();
 // performance.timeOrigin = when this document started; the boot loader may run this bundle a few seconds later.
 const placeAtStart = { place: readPanelPlace(), at: performance.timeOrigin };
 let savedPlace: PanelPlace | undefined;
+/**
+ * Firefox / Zen sidebar only: the localStorage key of this window's sidebar place (utils/panel-place.ts). Set once the
+ * panel knows its window; undefined in a side panel and in a panel tab.
+ */
+let sidebarPlaceStoreKey: string | undefined;
 
 function readPanelPlace(): PanelPlace | undefined {
 	try {
@@ -464,10 +480,47 @@ function writePanelPlace(place: PanelPlace): void {
 	if (samePlace(savedPlace, place)) return;
 	savedPlace = place;
 	try {
-		sessionStorage.setItem(PANEL_PLACE_KEY, JSON.stringify(place));
+		if (sidebarPlaceStoreKey !== undefined) localStorage.setItem(sidebarPlaceStoreKey, JSON.stringify(place));
+		else sessionStorage.setItem(PANEL_PLACE_KEY, JSON.stringify(place));
 	} catch {
 		/* private mode / quota: a browser reload then starts the usual way */
 	}
+}
+
+/**
+ * The sidebar of this window starts: the place its last document was on, if that document was alive up to a minute
+ * ago (an add-on update restarts every sidebar at the bare address). Also removes places of windows long gone, and
+ * starts the heartbeat that says this sidebar is alive.
+ */
+function startSidebarPlace(owner: port.PanelOwner): string | undefined {
+	sidebarPlaceStoreKey = sidebarPlaceKey(owner);
+	let back: string | undefined;
+	try {
+		const saved = parsePanelPlace(localStorage.getItem(sidebarPlaceStoreKey));
+		back = sidebarQueryToRestore(window.location.search, window.location.hash, saved, performance.timeOrigin);
+		const last = saved ? sidebarLastAlive(saved) : undefined;
+		// For the tests and for a look in the console: what this start found and did.
+		globalThis.__sgSidebarPlace = {
+			back: back ?? null,
+			leftAgoMs: saved?.leftAt !== undefined ? Math.round(performance.timeOrigin - saved.leftAt) : null,
+			seenAgoMs: saved?.seenAt !== undefined ? Math.round(performance.timeOrigin - saved.seenAt) : null,
+		};
+		if (back) console.log("[panel] sidebar restarted", last, "-> back to", back);
+		const entries: Array<readonly [string, string | null]> = [];
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (key !== null && key !== sidebarPlaceStoreKey) entries.push([key, localStorage.getItem(key)]);
+		}
+		for (const key of staleSidebarPlaceKeys(entries, Date.now())) localStorage.removeItem(key);
+	} catch {
+		/* no localStorage: the sidebar starts the usual way */
+	}
+	window.setInterval(() => {
+		if (!savedPlace) return;
+		const { session, agent } = savedPlace;
+		writePanelPlace({ ...(session ? { session } : {}), ...(agent ? { agent } : {}), seenAt: Date.now() });
+	}, SIDEBAR_HEARTBEAT_MS);
+	return back;
 }
 
 /**
@@ -475,8 +528,16 @@ function writePanelPlace(place: PanelPlace): void {
  * address is not the start address on every tab switch). Called on every render once the panel has loaded.
  */
 function keepPanelPlaceStored(): void {
-	if (!appReady || !isRealSidePanel()) return;
-	writePanelPlace(currentSessionId ? { session: currentSessionId } : agentChosen ? { agent: agentKind } : {});
+	if (!appReady) return;
+	const place: PanelPlace = currentSessionId ? { session: currentSessionId } : agentChosen ? { agent: agentKind } : {};
+	if (sidebarPlaceStoreKey !== undefined) {
+		// The sidebar keeps its address (?session=…); only the place is stored, with the time, when it changes.
+		const changed = savedPlace?.session !== place.session || savedPlace?.agent !== place.agent;
+		if (changed || savedPlace?.leftAt !== undefined) writePanelPlace({ ...place, seenAt: Date.now() });
+		return;
+	}
+	if (!isRealSidePanel()) return;
+	writePanelPlace(place);
 	if (window.location.search !== "" || window.location.hash !== "") {
 		window.history.replaceState({}, "", window.location.pathname);
 	}
@@ -2145,6 +2206,9 @@ async function initApp() {
 	await initPanelPlace(Number.isInteger(seedPage) && seedPage > 0 ? seedPage : undefined);
 	const ownTab = panelTab();
 	panelOwner = ownTab !== undefined ? port.tabPanelOwner(ownTab) : port.sidePanelOwner(currentWindowId);
+	// Firefox / Zen sidebar (not a panel tab): its place outlives an add-on update, see utils/panel-place.ts.
+	const sidebarBack =
+		isFirefoxExtension() && !hasSidePanelApi() && !panelHostIsTab() ? startSidebarPlace(panelOwner) : undefined;
 
 	// Initialize port communication system (session locks are per panel)
 	port.initialize(panelOwner);
@@ -2208,6 +2272,8 @@ async function initApp() {
 			const { session, agent } = placeAtStart.place ?? {};
 			writePanelPlace({ ...(session ? { session } : {}), ...(agent ? { agent } : {}) });
 		}
+	} else if (sidebarBack) {
+		window.history.replaceState({}, "", `${window.location.pathname}${sidebarBack}`);
 	}
 
 	// Check for session in URL
