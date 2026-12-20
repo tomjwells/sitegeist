@@ -125,6 +125,19 @@ test(
 			assert.equal(open.badgeAgent, "prime");
 			assert.ok(Number(open.badgeFont) >= 600, `badge is bold (${open.badgeFont})`);
 			assert.ok((open.badgeLeft ?? 999) < 120, `badge is at the left (${open.badgeLeft}px)`);
+			// The model is on the composer's model button only (Tom 2026-12-20: "Redundant to have the model in the top too").
+			const modelShown = await page.evaluate(() => {
+				const header = document.querySelector(".sg-agent-badge")?.closest(".border-b");
+				const inComposer = document.querySelector("message-editor")?.textContent ?? "";
+				const model = /claude-[a-z0-9-]+|gpt-[a-z0-9.-]+/.exec(inComposer)?.[0] ?? null;
+				return { header: header?.textContent?.replace(/\s+/g, " ").trim() ?? null, model };
+			});
+			assert.ok(modelShown.header !== null, "found the top bar");
+			assert.ok(modelShown.model !== null, "the composer names the model");
+			assert.ok(
+				!(modelShown.header ?? "").includes(modelShown.model ?? "?"),
+				`the top bar does not repeat the model (${modelShown.header})`,
+			);
 			await page.screenshot({
 				path: join(out, "header-agent-badge.png"),
 				clip: { x: 0, y: 0, width: 520, height: 60 },

@@ -1771,8 +1771,10 @@ const renderApp = () => {
 				</div>
 				<div class="flex items-center gap-1 px-2">
 					${
+						// An R730 chat shows its model on the composer's model button only (Tom 2026-12-20: "Redundant to have
+						// the model in the top too"). Old Browser agent chats keep their provider label.
 						isPrimeAgent(agent)
-							? html`<span class="text-[10px] text-muted-foreground truncate max-w-[160px]" title="${agent.remoteModel?.provider ?? ""}/${agent.state.model.id} on the R730">${agent.state.model.id}</span>`
+							? ""
 							: agent
 								? html`<span class="text-[10px] text-muted-foreground truncate max-w-[120px]" title="${agent.state.model.provider}/${agent.state.model.id}${authLabel ? ` (${authLabel})` : ""}">${agent.state.model.provider}${authLabel ? html` <span class="text-[9px] opacity-70">${authLabel}</span>` : ""}</span>`
 								: ""
