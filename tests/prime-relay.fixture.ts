@@ -74,6 +74,8 @@ export interface StandInRelay {
 	hydrateQueries: string[];
 	/** The query string of each GET …/earlier (a page of earlier messages), in order. */
 	earlierRequests: string[];
+	/** GET …/earlier: how long a page takes (ms), and how many of the next pages fail (502). */
+	earlierControl: { delayMs: number; failNext: number };
 	/** Picture fetches (GET …/images/<hash>), in order. */
 	imageRequests: Array<{ hash: string; query: string; authorization: string }>;
 	/** The query string of each panel socket (…/ws?offset=N&images=refs&token=…), in order. */
@@ -138,6 +140,7 @@ export async function startStandInRelay(
 	const rpcCalls: Array<Record<string, unknown>> = [];
 	const hydrateQueries: string[] = [];
 	const earlierRequests: string[] = [];
+	const earlierControl = { delayMs: 200, failNext: 0 };
 	const imageRequests: Array<{ hash: string; query: string; authorization: string }> = [];
 	const socketQueries: string[] = [];
 	// The shared chat list, with the real relay's rules (cors-proxy server.ts chatsSync): the later change wins, a
@@ -375,7 +378,13 @@ export async function startStandInRelay(
 			const isResult = (m: unknown): boolean => isRecord(m) && m.role === "toolResult";
 			while (start > 0 && isResult(items[start])) start--;
 			const total = items.filter((m) => !(isRecord(m) && m.role === "compactionMarker")).length;
-			await new Promise((r) => setTimeout(r, 200)); // a real page takes a moment: the row shows "Loading"
+			await new Promise((r) => setTimeout(r, earlierControl.delayMs)); // a real page takes a moment
+			if (earlierControl.failNext > 0) {
+				earlierControl.failNext--;
+				res.statusCode = 502;
+				res.end(JSON.stringify({ ok: false, error: "bridge timeout (stand-in)" }));
+				return;
+			}
 			res.end(
 				JSON.stringify({
 					ok: true,
@@ -738,6 +747,7 @@ export async function startStandInRelay(
 		rpcCalls,
 		hydrateQueries,
 		earlierRequests,
+		earlierControl,
 		imageRequests,
 		socketQueries,
 		chatList: () =>

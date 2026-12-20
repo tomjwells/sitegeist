@@ -2,9 +2,10 @@
  * Earlier messages (Tom, 2026-12-20: "Sitegeist not showing whole conversation history"; the scrollbar was at the top
  * and the chat began mid-way: after a compaction the R730 hands out the agent's current context only).
  * Real extension in Chrome against the stand-in relay, whose hydrate says 320 messages came before the context:
- *  1. the chat shows "Show earlier messages (320)" above a divider, and loads the newest page by itself;
- *  2. scrolling to the top loads the next page and keeps what was on screen where it was;
- *  3. at the end the row is gone, the first message is there, an older compaction shows as a divider;
+ *  1. with no click or scroll, every earlier message comes in by itself (1.0.327, Tom: "is it really too much to keep
+ *     the whole conversation in the sitegeist chat UI"), dividers at both compactions, the view stays at the end;
+ *  2. while pages come in, what Tom is reading stays where it is;
+ *  3. a failed page is tried again by itself;
  *  4. the browser's stored copy does not hold the earlier messages (they come from the R730 again).
  */
 import assert from "node:assert/strict";
@@ -185,76 +186,104 @@ test("earlier messages: shown on scroll, reading position kept, not stored", { t
 			"chat open with a live connection",
 		);
 
-		// 1. The divider above the context; the context is short, so the row is in view and loads the newest page.
-		const first = await until(
-			() => view(page),
-			(v) => v.dividers.length >= 1 && relay.earlierRequests.length >= 1 && v.users >= 20,
-			20_000,
-			"first page loaded by itself",
-		);
-		assert.ok(first.dividers.at(-1)?.startsWith("Earlier messages above"), JSON.stringify(first.dividers));
-		assert.match(relay.earlierRequests[0] ?? "", /before=321&limit=100&images=refs/);
-		assert.ok(first.row.startsWith("Show earlier messages ("), first.row);
-		assert.ok(first.scrollTop > 0, "the page went in above what was on screen");
-		await new Promise((r) => setTimeout(r, 1500));
-		assert.equal(relay.earlierRequests.length, 1, "nothing more loads while the row is out of view");
-		await page.screenshot({ path: join(root, "tests/.out/earlier-messages-first-page.png") });
+		const atEnd = () =>
+			page.evaluate(() => {
+				const s = document.querySelector("agent-interface .overflow-y-auto");
+				return s ? s.scrollHeight - s.scrollTop - s.clientHeight : -1;
+			});
 
-		// 2. Scroll to the top: the next page loads, and the message that was at the top stays where it was.
-		const topUser = (await view(page)).firstUser;
-		await page.evaluate(() => {
-			const s = document.querySelector("agent-interface .overflow-y-auto");
-			if (s) s.scrollTop = 0;
-		});
-		const before = await offsetOf(page, topUser);
-		await until(
-			() => Promise.resolve(relay.earlierRequests.length),
-			(n) => n === 2,
-			10_000,
-			"second page on scroll",
-		);
-		await until(
+		// 1. Nothing clicked, nothing scrolled: the whole conversation comes in by itself, and the view stays at the end.
+		const done = await until(
 			() => view(page),
-			(v) => v.firstUser !== topUser && !v.row.startsWith("Loading"),
-			10_000,
-			"page in",
+			(v) => v.firstUser === "early message 0" && v.row === "",
+			30_000,
+			"every earlier message in by itself",
 		);
-		const after = await offsetOf(page, topUser);
-		assert.ok(
-			before !== null && after !== null && Math.abs(after - before) < 40,
-			`kept in place: ${before} -> ${after}`,
-		);
-
-		// 3. The rest: click the row until it is gone.
-		for (let i = 0; i < 10 && (await view(page)).row; i++) {
-			const n = relay.earlierRequests.length;
-			await page.click(".sg-earlier-messages button");
-			await until(
-				() => Promise.resolve(relay.earlierRequests.length),
-				(m) => m > n,
-				10_000,
-				"a page on click",
-			);
-			await until(
-				() => view(page),
-				(v) => !v.row.startsWith("Loading"),
-				10_000,
-				"page in",
-			);
-		}
-		const done = await view(page);
-		assert.equal(done.row, "");
-		assert.equal(done.firstUser, "early message 0");
 		assert.equal(done.users, 80 + 1);
 		assert.deepEqual(done.dividers, [
 			"Compacted here",
 			"Earlier messages above: the agent now works from a summary of them",
 		]);
+		assert.equal(relay.earlierRequests.length, 4, "4 pages of up to 100 (321 items)");
+		assert.match(relay.earlierRequests[0] ?? "", /before=321&limit=100&images=refs/);
+		assert.ok((await atEnd()) < 20, `view still at the end: ${await atEnd()} px from it`);
+		await page.screenshot({ path: join(root, "tests/.out/earlier-messages-all-in.png") });
+
+		// 2. Reading while pages come in: what is on screen stays where it is. Slow pages, open the chat again.
+		relay.earlierControl.delayMs = 1500;
+		await page.goto(page.url());
+		await until(
+			async () => {
+				await dismissPermissionDialog(page);
+				return relay.openSockets();
+			},
+			(n) => n >= 1,
+			30_000,
+			"chat open again",
+		);
+		await until(
+			() => view(page),
+			(v) => v.row.startsWith("Loading earlier messages"),
+			15_000,
+			"status line",
+		);
+		await page.screenshot({ path: join(root, "tests/.out/earlier-messages-loading.png") });
+		await until(
+			() => view(page),
+			(v) => v.firstUser === "early message 55",
+			15_000,
+			"first page in",
+		);
+		// Typing while pages are still coming in stays quick.
+		await page.click("message-editor textarea");
+		const k0 = Date.now();
+		await page.keyboard.type("abcdefghijklmnopqrst");
+		const perKey = (Date.now() - k0) / 20;
+		console.log(`typing during the fill: ${perKey.toFixed(1)} ms per key`);
+		assert.ok(perKey < 50, `typing ${perKey} ms per key`);
+		await page.fill("message-editor textarea", "");
 		await page.evaluate(() => {
-			const s = document.querySelector("agent-interface .overflow-y-auto");
-			if (s) s.scrollTop = 0;
+			const el = Array.from(document.querySelectorAll("sitegeist-user-message .user-message-container")).find(
+				(e) => e.textContent?.trim() === "early message 70",
+			);
+			el?.scrollIntoView({ block: "start" });
 		});
-		await page.screenshot({ path: join(root, "tests/.out/earlier-messages-all.png") });
+		const before = await offsetOf(page, "early message 70");
+		await until(
+			() => view(page),
+			(v) => v.firstUser !== "early message 55" && !v.row.startsWith("Loading earlier messages… (2"),
+			15_000,
+			"next page in",
+		);
+		await new Promise((r) => setTimeout(r, 300));
+		const after = await offsetOf(page, "early message 70");
+		assert.ok(
+			before !== null && after !== null && Math.abs(after - before) < 40,
+			`kept in place: ${before} -> ${after}`,
+		);
+
+		// 3. A page that fails is tried again by itself.
+		relay.earlierControl.delayMs = 200;
+		relay.earlierControl.failNext = 1;
+		const requestsStep3 = relay.earlierRequests.length;
+		await page.goto(page.url());
+		await until(
+			async () => {
+				await dismissPermissionDialog(page);
+				return relay.openSockets();
+			},
+			(n) => n >= 1,
+			30_000,
+			"chat open a third time",
+		);
+		const healed = await until(
+			() => view(page),
+			(v) => v.firstUser === "early message 0" && v.row === "",
+			30_000,
+			"every earlier message in after a failed page",
+		);
+		assert.equal(healed.users, 81);
+		assert.equal(relay.earlierRequests.length - requestsStep3, 4 + 1, "4 pages, the failed one asked for again");
 
 		// 4. The stored copy holds the context only.
 		const stored = await until(

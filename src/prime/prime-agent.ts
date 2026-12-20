@@ -35,6 +35,7 @@ import {
 	PRIME_PROVIDER,
 	type PrimeHarness,
 } from "./constants.js";
+import { shouldAutoLoadEarlier } from "./earlier-auto.js";
 import { contentKey } from "./image-refs.js";
 import {
 	isJson,
@@ -202,6 +203,12 @@ interface EarlierState {
 	error?: string;
 }
 const EARLIER_PAGE = 100;
+const nextIdle = (): Promise<void> =>
+	new Promise((resolve) => {
+		if (typeof requestIdleCallback === "function") requestIdleCallback(() => resolve(), { timeout: 500 });
+		else setTimeout(resolve, 150);
+	});
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The side panel prepends "[sitegeist browser context] … [/sitegeist browser context]" to what Tom typed so
 // prime knows the tab/tools; that is for the model, not for the transcript or the session title.
@@ -338,6 +345,8 @@ export class PrimeRemoteAgent extends Agent {
 	/** When the chat's history was last loaded from the bridge; a send accepted before that is already in it. */
 	private hydratedAt = 0;
 	private earlier: EarlierState | undefined;
+	/** The EarlierState the background fill is working on (one fill at a time). */
+	private fillFor: EarlierState | undefined;
 	private readonly onLoadEarlier = (e: Event): void => {
 		if (!(e instanceof CustomEvent)) return;
 		const detail: unknown = e.detail;
@@ -512,6 +521,38 @@ export class PrimeRemoteAgent extends Agent {
 				loading: false,
 			};
 		this.applyEarlierHead();
+		this.fillEarlier();
+	}
+
+	/**
+	 * Put the earlier pages in by themselves, one after another, while the chat is open (EARLIER_AUTO_MAX). A failed
+	 * page is tried again after 5, 10, 20 and 40 s; then the row waits for a click (or the next hydrate).
+	 */
+	private fillEarlier(): void {
+		const e = this.earlier;
+		if (!e || this.fillFor === e || !shouldAutoLoadEarlier(e)) return;
+		this.fillFor = e;
+		void (async () => {
+			let failures = 0;
+			while (this.earlier === e && shouldAutoLoadEarlier(e)) {
+				await nextIdle();
+				if (this.earlier !== e) break;
+				if (e.loading) {
+					await wait(200);
+					continue;
+				}
+				await this.loadEarlier();
+				if (this.earlier !== e) break;
+				if (!e.error) {
+					failures = 0;
+					continue;
+				}
+				if (failures >= 4) break;
+				await wait(5000 * 2 ** failures++);
+			}
+		})().finally(() => {
+			if (this.fillFor === e) this.fillFor = undefined;
+		});
 	}
 
 	/** The rows above the agent's current context: the "Show earlier" row, the loaded pages, the divider. */
@@ -526,6 +567,7 @@ export class PrimeRemoteAgent extends Agent {
 				sessionId,
 				remaining: Math.max(e.total - e.loadedCount, 1),
 				loading: e.loading,
+				auto: shouldAutoLoadEarlier(e) && !e.error,
 				...(e.error ? { error: e.error } : {}),
 				timestamp: 0,
 			};
@@ -546,8 +588,9 @@ export class PrimeRemoteAgent extends Agent {
 	}
 
 	/**
-	 * Load the next page of earlier messages above the ones shown. `row` is the "Show earlier" row: the reading
-	 * position is kept (the page goes in above what is on screen, so the scroll offset grows by its height).
+	 * Load the next page of earlier messages above the ones shown, keeping what is on screen where it is: a page only
+	 * adds content above, so the distance from the view to the end of the list is the same before and after (this
+	 * also keeps a view that sits at the end there).
 	 */
 	async loadEarlier(row?: HTMLElement): Promise<void> {
 		const e = this.earlier;
@@ -560,9 +603,9 @@ export class PrimeRemoteAgent extends Agent {
 		try {
 			const page = await primeEarlier(this.agentId, sessionId, e.cursor, EARLIER_PAGE);
 			if (this.earlier !== e) return; // a new compaction or another chat meanwhile
-			const scroller = row?.closest(".overflow-y-auto");
-			const heightBefore = scroller?.scrollHeight ?? 0;
-			const topBefore = scroller?.scrollTop ?? 0;
+			const scroller =
+				row?.closest(".overflow-y-auto") ?? document.querySelector("agent-interface .overflow-y-auto");
+			const fromEnd = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
 			const messages = earlierToAgentMessages(page.messages);
 			ensurePrimeToolRenderers(messages);
 			e.loaded = [...messages, ...e.loaded];
@@ -574,8 +617,9 @@ export class PrimeRemoteAgent extends Agent {
 			this.emitRemote({ type: "turn_start" });
 			if (scroller) {
 				for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
-				scroller.scrollTop = topBefore + (scroller.scrollHeight - heightBefore);
+				scroller.scrollTop = scroller.scrollHeight - fromEnd;
 			}
+			this.fillEarlier(); // after a click on the row (the fill had stopped): carry on by itself
 		} catch (err) {
 			if (this.earlier !== e) return;
 			e.loading = false;

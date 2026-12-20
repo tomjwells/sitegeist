@@ -6,10 +6,13 @@ import { ref } from "lit/directives/ref.js";
 /**
  * Earlier messages of an R730 chat (Tom, 2026-12-20: "Sitegeist not showing whole conversation history"). After a
  * compaction the R730 hands out the agent's current context only; the messages before it come in pages
- * (prime-agent.ts loadEarlier). Two display-only rows, never stored or sent:
- *  - `earlier-messages`: the top row, "Show earlier messages (N)". A click loads a page, and so does scrolling it
- *    into view (after a pause, so the first paint, which starts at the top before the list scrolls to the end, does
- *    not load anything).
+ * (prime-agent.ts loadEarlier), and since 1.0.327 they are put in by themselves after the chat opens (fillEarlier;
+ * Tom: "is it really too much to keep the whole conversation in the sitegeist chat UI"). Two display-only rows,
+ * never stored or sent:
+ *  - `earlier-messages`: the top row. While the pages come in by themselves, a status line "Loading earlier
+ *    messages… (N left)". After a failed page, or past EARLIER_AUTO_MAX, a button "Show earlier messages (N)": a
+ *    click loads a page, and so does scrolling it into view (after a pause, so the first paint, which starts at the
+ *    top before the list scrolls to the end, does not load anything).
  *  - `compaction-marker`: a thin divider where the agent compacted ("the agent now works from a summary").
  */
 export interface EarlierMessagesRow {
@@ -17,6 +20,8 @@ export interface EarlierMessagesRow {
 	sessionId: string;
 	remaining: number;
 	loading: boolean;
+	/** The pages are being put in by themselves (prime-agent.ts fillEarlier): a status line, not a button. */
+	auto?: boolean;
 	error?: string;
 	timestamp: number;
 }
@@ -84,6 +89,10 @@ function watch(el: Element | undefined, m: EarlierMessagesRow): void {
 
 const earlierRenderer: MessageRenderer<EarlierMessagesRow> = {
 	render: (m) => {
+		if (m.auto)
+			return html`<div class="sg-earlier-messages sg-earlier-auto mx-4 my-2 flex justify-center text-xs text-muted-foreground" data-auto="true">
+				Loading earlier messages… (${m.remaining} left)
+			</div>`;
 		const label = m.loading
 			? "Loading earlier messages…"
 			: m.error
@@ -95,6 +104,7 @@ const earlierRenderer: MessageRenderer<EarlierMessagesRow> = {
 			data-loading=${m.loading ? "true" : "false"}
 			data-error=${m.error ? "true" : "false"}
 			${ref((el) => watch(el, m))}
+			data-auto="false"
 		>
 			<button
 				class="rounded-md border border-border px-3 py-1 text-xs text-muted-foreground hover:bg-secondary disabled:opacity-60"
