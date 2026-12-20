@@ -55,6 +55,7 @@ import { registerUserMessageRenderer } from "./messages/UserMessageRenderer.js";
 import { registerWelcomeRenderer } from "./messages/WelcomeMessage.js";
 import { registerModels } from "./models-registry.js";
 import { isOAuthCredentials, resolveApiKey } from "./oauth/index.js";
+import { artifactContent } from "./prime/artifact-content.js";
 import { onChatListSynced, requestChatListSync, syncChatList } from "./prime/chat-list-sync.js";
 import { DUO_PROVIDER, DUO_START_MODEL_ID, harnessFromSessionId, type PrimeHarness } from "./prime/constants.js";
 import { cachedModels, MODELS_FRESH_MS, refreshModels, warmModelCache } from "./prime/model-cache.js";
@@ -1096,17 +1097,14 @@ const createAgent = async (
 			}
 			renderApp();
 		};
-		// telegram_attach in a browser session: the artifacts panel is the destination. Text-like files are
+		// telegram_attach in a browser session: the artifacts panel is the destination. Text files are
 		// decoded, binaries stay base64 (what ImageArtifact/PdfArtifact/GenericArtifact expect). The artifact is
 		// also recorded as an "artifact" message so the panel is rebuilt from history on reload.
-		const addArtifact = async (id: string, filename: string, mime: string, dataBase64: string, caption: string) => {
+		const addArtifact = async (id: string, filename: string, _mime: string, dataBase64: string, caption: string) => {
 			const panel = chatPanel.artifactsPanel;
 			if (!panel) throw new Error("artifacts panel not ready");
-			const bytes = Uint8Array.from(atob(dataBase64), (c) => c.charCodeAt(0));
-			const textLike =
-				/^(text\/|application\/(json|xml|javascript|x-yaml|yaml|csv))/.test(mime) ||
-				/\.(html?|md|markdown|svg|txt|json|csv|tsv|js|ts|css|xml|ya?ml|log)$/i.test(filename);
-			const content = textLike ? new TextDecoder().decode(bytes) : dataBase64;
+			// Text by its bytes, not by a list of extensions (a .py file stayed base64; src/prime/artifact-content.ts).
+			const content = artifactContent(filename, dataBase64);
 			const command = panel.artifacts.has(filename) ? "rewrite" : "create";
 			const result = await panel.tool.execute(`prime-attach-${id}`, { command, filename, content });
 			const summary = result.content.map((c) => (c.type === "text" ? c.text : "")).join("");

@@ -362,6 +362,8 @@ const piWebUiPatches = [
 				"fullscreenButton as __sgFullscreenButton, watchArtifactsFullscreen as __sgWatchArtifactsFullscreen",
 				"src/components/artifacts-fullscreen.ts",
 			),
+			// a text file stored as base64 by older panels shows as text (src/prime/artifact-content.ts)
+			srcImport("readableArtifactContent as __sgReadableArtifactContent", "src/prime/artifact-content.ts"),
 			// many artifacts in a narrow panel: a switcher (‹ › name 3 / 8 ▾ + list) instead of a cut-off tab strip
 			srcImport(
 				"artifactSwitcher as __sgArtifactSwitcher, artifactTabsHidden as __sgArtifactTabsHidden",
@@ -373,6 +375,11 @@ const piWebUiPatches = [
 				find: '<div class="flex items-center justify-between border-b border-border bg-background">\n\t\t\t\t\t<div class="flex overflow-x-auto">',
 				replace:
 					'<div class="sg-artifact-bar relative flex items-center justify-between border-b border-border bg-background">\n\t\t\t\t\t${__sgArtifactSwitcher(this, artifacts, this._activeFilename, (f) => this.showArtifact(f))}\n\t\t\t\t\t<div class="sg-artifact-tabs flex min-w-0 flex-1 overflow-x-auto ${__sgArtifactTabsHidden(this) ? "hidden" : ""}">',
+			},
+			{
+				find: "content: artifactMsg.content,",
+				replace: "content: __sgReadableArtifactContent(artifactMsg.filename, artifactMsg.content),",
+				all: true,
 			},
 			{
 				find: '<div class="flex items-center gap-1 px-2">',

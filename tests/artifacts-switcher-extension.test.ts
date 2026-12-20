@@ -21,6 +21,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const dist = join(root, "dist-chrome");
 const chromePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 
+const SERVER_PY = '"""Web server for the marble run."""\nimport http.server\n';
 const IMAGES = [
 	"game-peg-slope.png",
 	"game-bridge.png",
@@ -72,7 +73,9 @@ function seeded(id: string, filenames: string[]) {
 			filename,
 			content: filename.endsWith(".png")
 				? makePng(320 + i * 40, 180 + i * 10).toString("base64")
-				: "# Level notes\n\nEight levels.",
+				: filename.endsWith(".py")
+					? Buffer.from(SERVER_PY).toString("base64") // saved as base64 by panels before 1.0.325
+					: "# Level notes\n\nEight levels.",
 			timestamp: lastModified,
 		})),
 	];
@@ -325,7 +328,7 @@ test("artifact switcher in a narrow panel; tabs when they fit", { timeout: 180_0
 		await narrow.done();
 	}
 
-	const wide = await openChat(1400, IMAGES.slice(0, 2), "wide");
+	const wide = await openChat(1400, [IMAGES[0] ?? "a.png", "server.py"], "wide");
 	try {
 		const b = await until(
 			() => bar(wide.page),
@@ -337,6 +340,19 @@ test("artifact switcher in a narrow panel; tabs when they fit", { timeout: 180_0
 		const settled = await bar(wide.page);
 		assert.equal(settled.switcher, false, "two artifacts in a wide panel: tabs");
 		assert.ok(b.tabsVisible);
+		// A .py file saved as base64 shows its code (Tom, 2026-12-20: server.py showed "IiIiV2Vi…").
+		await wide.page.click('artifacts-panel button[data-filename="server.py"]');
+		const text = await until(
+			() =>
+				wide.page.evaluate(
+					() => document.querySelector("artifacts-panel .flex-1.overflow-hidden")?.textContent ?? "",
+				),
+			(t) => t.includes("import http.server"),
+			10_000,
+			"server.py as text",
+		);
+		assert.ok(!text.includes("IiIi"), "no base64 on screen");
+		await wide.page.screenshot({ path: join(root, "tests/.out/artifacts-server-py.png") });
 	} finally {
 		await wide.done();
 	}
