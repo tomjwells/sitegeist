@@ -89,3 +89,23 @@ test("the relay's text is checked before use", () => {
 	assert.equal(remoteTextOf({ id: "sg-a", textAt: "t" }), undefined);
 	assert.equal(remoteTextOf("x"), undefined);
 });
+
+test("R730-built text (2026-12-20): pulled even when this browser saved the chat later, never pushed, kept once held", () => {
+	const at = "2026-12-20T13:47:00.000Z";
+	const r730 = { "sg-compacted": true as const, "sg-held": true as const };
+	const records = [
+		// built here from the context only, saved after the R730 built its text: still wanted
+		rec("sg-compacted", "2026-12-20T14:00:00.000Z"),
+		// already holds the R730's text in this form: not wanted
+		{ ...rec("sg-held", "2026-12-20T14:00:00.000Z", "whole chat", at), textBy: "r730" as const },
+		// an ordinary chat saved later than the R730 text: not wanted (unchanged rule)
+		rec("sg-plain", "2026-12-20T14:00:00.000Z"),
+	];
+	const textAt = { "sg-compacted": at, "sg-held": at, "sg-plain": at };
+	assert.deepEqual(textToPull(records, textAt, {}, r730).sort(), ["sg-compacted"]);
+	assert.deepEqual(
+		textToPush(records, {}, (id) => shared(id) && !(id in r730)).map((r) => r.id),
+		["sg-plain"],
+	);
+	assert.equal(remoteTextOf({ id: "sg-held", textAt: at, text: "t", textBy: "r730" })?.textBy, "r730");
+});

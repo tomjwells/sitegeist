@@ -10,5 +10,12 @@ test("PDF magic is found in the first 1 KB only", () => {
 });
 
 test("text items join into lines", () => {
-	assert.equal(joinTextItems([{ str: "Question 2 of 16", hasEOL: true }, { str: "You roll " }, { str: "two dice.", hasEOL: true }]), "Question 2 of 16\nYou roll two dice.");
+	assert.equal(
+		joinTextItems([
+			{ str: "Question 2 of 16", hasEOL: true },
+			{ str: "You roll " },
+			{ str: "two dice.", hasEOL: true },
+		]),
+		"Question 2 of 16\nYou roll two dice.",
+	);
 });

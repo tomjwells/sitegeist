@@ -109,7 +109,8 @@ test("an mp4, a zip and a text file attach in an agent chat and reach the R730",
 
 		// The file picker shows every file now (pi-web-ui's list of types is gone).
 		const accept = await page.evaluate(
-			() => document.querySelector<HTMLInputElement>("message-editor input[type=file]")?.getAttribute("accept") ?? null,
+			() =>
+				document.querySelector<HTMLInputElement>("message-editor input[type=file]")?.getAttribute("accept") ?? null,
 		);
 		assert.ok(accept === null || accept === "", `file picker accept = ${accept}`);
 
@@ -151,22 +152,38 @@ test("an mp4, a zip and a text file attach in an agent chat and reach the R730",
 		);
 		await page.screenshot({ path: join(tmpdir(), "sitegeist-raw-files-progress.png") });
 		assert.match(progress, /uploading/);
-		await until(() => Promise.resolve(relay.prompts.length), (n) => n >= 1, 60_000, "the prompt");
+		await until(
+			() => Promise.resolve(relay.prompts.length),
+			(n) => n >= 1,
+			60_000,
+			"the prompt",
+		);
 		const byName = new Map(relay.uploads.map((u) => [u.filename, u]));
 		assert.deepEqual(
-			{ route: byName.get("Holiday clip.mp4")?.route, bytes: byName.get("Holiday clip.mp4")?.bytes, mime: byName.get("Holiday clip.mp4")?.mime },
+			{
+				route: byName.get("Holiday clip.mp4")?.route,
+				bytes: byName.get("Holiday clip.mp4")?.bytes,
+				mime: byName.get("Holiday clip.mp4")?.mime,
+			},
 			{ route: "raw", bytes: 30 * MB, mime: "video/mp4" },
 		);
 		assert.equal(byName.get("Holiday clip.mp4")?.declared, 30 * MB);
-		assert.deepEqual({ route: byName.get("bundle.zip")?.route, bytes: byName.get("bundle.zip")?.bytes }, { route: "raw", bytes: 4096 });
+		assert.deepEqual(
+			{ route: byName.get("bundle.zip")?.route, bytes: byName.get("bundle.zip")?.bytes },
+			{ route: "raw", bytes: 4096 },
+		);
 		assert.equal(byName.get("notes.txt")?.route, "files");
 		const message = String(relay.prompts[relay.prompts.length - 1]?.message ?? "");
-		assert.match(message, /"Holiday clip\.mp4" \(video\/mp4, 30720 KiB\) saved on this host at \/home\/vscode\/inbox\/telegram\/.*Holiday-clip\.mp4/);
+		assert.match(
+			message,
+			/"Holiday clip\.mp4" \(video\/mp4, 30720 KiB\) saved on this host at \/home\/vscode\/inbox\/telegram\/.*Holiday-clip\.mp4/,
+		);
 		assert.match(message, /"bundle\.zip" \(application\/zip, 4 KiB\) saved on this host at /);
 		assert.match(message, /"notes\.txt" \(text\/plain, 1 KiB\) saved on this host at /);
 		assert.doesNotMatch(message, /could NOT be saved/);
 		await until(
-			() => page.evaluate(() => document.querySelector("[data-send-state]")?.getAttribute("data-send-state") ?? "sent"),
+			() =>
+				page.evaluate(() => document.querySelector("[data-send-state]")?.getAttribute("data-send-state") ?? "sent"),
 			(s) => s === "sent",
 			20_000,
 			"the bubble to show sent",

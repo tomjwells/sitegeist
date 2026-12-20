@@ -82,7 +82,8 @@ async function syncText(state: ChatListSyncState, result: ChatListSyncResult): P
 	const records = await storage.sessionSearch.all();
 	const textAt = { ...state.textAt };
 	let changed = false;
-	const push = textToPush(records, textAt, isPrimeSessionId);
+	const r730 = { ...state.textByR730 };
+	const push = textToPush(records, textAt, (id) => isPrimeSessionId(id) && r730[id] !== true);
 	if (push.length > 0) {
 		const answer = await primeChatTextPush(
 			push.map((r) => ({ id: r.id, agentId: agentIdFromSessionId(r.id), textAt: r.lastModified, text: r.text })),
@@ -92,7 +93,12 @@ async function syncText(state: ChatListSyncState, result: ChatListSyncResult): P
 			const r = byId.get(id);
 			if (r) textAt[id] = r.lastModified;
 		}
-		for (const s of answer.stale) textAt[s.id] = s.textAt; // the R730 has a later form: fetched below or next time
+		for (const s of answer.stale) {
+			textAt[s.id] = s.textAt; // the R730 has a later form: fetched below or next time
+			// The R730 builds this chat's text itself: never send it again. (A list update this browser made in the same
+			// call is not echoed back, so the refusal is where it learns that.)
+			if (s.textBy === "r730") r730[s.id] = true;
+		}
 		result.textSent += answer.kept.length;
 		changed = true;
 	}
@@ -100,11 +106,17 @@ async function syncText(state: ChatListSyncState, result: ChatListSyncResult): P
 	const lastModifiedOf = Object.fromEntries(entries.map((m) => [m.id, m.lastModified]));
 	const listed = new Set(entries.map((m) => m.id));
 	// Only chats in this browser's list: a text the R730 keeps for a chat that is not listed here is not wanted.
-	const wanted = textToPull(records, textAt, lastModifiedOf).filter((id) => listed.has(id));
+	const wanted = textToPull(records, textAt, lastModifiedOf, r730).filter((id) => listed.has(id));
 	if (wanted.length > 0) {
 		const answer = await primeChatTextPull(wanted);
 		for (const t of answer.texts) {
-			await storage.sessionSearch.putRemote(t.id, t.text, t.textAt, lastModifiedOf[t.id] ?? t.textAt);
+			await storage.sessionSearch.putRemote(
+				t.id,
+				t.text,
+				t.textAt,
+				lastModifiedOf[t.id] ?? t.textAt,
+				t.textBy === "r730" || r730[t.id] === true,
+			);
 			textAt[t.id] = t.textAt;
 			result.textFetched++;
 		}
@@ -112,7 +124,7 @@ async function syncText(state: ChatListSyncState, result: ChatListSyncResult): P
 		for (const id of wanted) if (!answer.texts.some((t) => t.id === id)) textAt[id] = "";
 		changed = true;
 	}
-	if (changed) await storage.settings.set(CHATS_SYNC_STATE_SETTING, { ...state, textAt });
+	if (changed) await storage.settings.set(CHATS_SYNC_STATE_SETTING, { ...state, textAt, textByR730: r730 });
 }
 
 async function run(): Promise<ChatListSyncResult> {
@@ -149,15 +161,19 @@ async function run(): Promise<ChatListSyncResult> {
 			const newStore = state.storeId !== "" && answer.storeId !== state.storeId;
 			const sent: Record<string, string> = newStore ? {} : { ...state.sent };
 			const textAt: Record<string, string> = newStore ? {} : { ...state.textAt };
+			const textByR730: Record<string, true> = newStore ? {} : { ...state.textByR730 };
 			for (const m of outgoing) sent[m.id] = m.lastModified;
 			for (const d of deleted) delete sent[d.id];
 			for (const remote of answer.chats) {
 				textAt[remote.id] = remote.deletedAt ? "" : (remote.textAt ?? "");
+				if (remote.textBy === "r730" && !remote.deletedAt) textByR730[remote.id] = true;
+				else delete textByR730[remote.id];
 				const what = await storage.sessions.applyRemoteChat(remote);
 				if (what === "remove") {
 					result.removed.push(remote.id);
 					delete sent[remote.id];
 					delete textAt[remote.id];
+					delete textByR730[remote.id];
 					await storage.sessionSearch.remove(remote.id).catch(() => undefined);
 					continue;
 				}
@@ -166,7 +182,7 @@ async function run(): Promise<ChatListSyncResult> {
 				// Taken from the R730, or beaten by it: the R730 has this time, nothing to send for it.
 				if (what !== "none") sent[remote.id] = remote.lastModified;
 			}
-			state = { storeId: answer.storeId, rev: answer.rev, sent, textAt };
+			state = { storeId: answer.storeId, rev: answer.rev, sent, textAt, textByR730 };
 			await storage.settings.set(CHATS_SYNC_STATE_SETTING, state);
 			if (deleted.length > 0) {
 				// A delete made while the call was on its way stays for the next sync.

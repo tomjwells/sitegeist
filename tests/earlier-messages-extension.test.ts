@@ -47,7 +47,9 @@ function earlierItems(): unknown[] {
 	for (let i = 0; i < 80; i++) {
 		const at = t0 + i * 10_000;
 		out.push({ role: "user", content: `early message ${i}`, timestamp: at });
-		out.push(assistant([{ type: "toolCall", id: `t${i}`, name: "bash", arguments: { command: `echo ${i}` } }], at + 1));
+		out.push(
+			assistant([{ type: "toolCall", id: `t${i}`, name: "bash", arguments: { command: `echo ${i}` } }], at + 1),
+		);
 		out.push({
 			role: "toolResult",
 			toolCallId: `t${i}`,
@@ -111,7 +113,9 @@ function view(page: Page): Promise<View> {
 		}
 		return {
 			row: row?.textContent?.trim() ?? "",
-			dividers: Array.from(document.querySelectorAll(".sg-compaction-marker")).map((el) => el.textContent?.trim() ?? ""),
+			dividers: Array.from(document.querySelectorAll(".sg-compaction-marker")).map(
+				(el) => el.textContent?.trim() ?? "",
+			),
 			firstUser: users[0] ?? "",
 			users: users.length,
 			scrollTop: scroller?.scrollTop ?? -1,
@@ -209,22 +213,43 @@ test("earlier messages: shown on scroll, reading position kept, not stored", { t
 			10_000,
 			"second page on scroll",
 		);
-		await until(() => view(page), (v) => v.firstUser !== topUser && !v.row.startsWith("Loading"), 10_000, "page in");
+		await until(
+			() => view(page),
+			(v) => v.firstUser !== topUser && !v.row.startsWith("Loading"),
+			10_000,
+			"page in",
+		);
 		const after = await offsetOf(page, topUser);
-		assert.ok(before !== null && after !== null && Math.abs(after - before) < 40, `kept in place: ${before} -> ${after}`);
+		assert.ok(
+			before !== null && after !== null && Math.abs(after - before) < 40,
+			`kept in place: ${before} -> ${after}`,
+		);
 
 		// 3. The rest: click the row until it is gone.
 		for (let i = 0; i < 10 && (await view(page)).row; i++) {
 			const n = relay.earlierRequests.length;
 			await page.click(".sg-earlier-messages button");
-			await until(() => Promise.resolve(relay.earlierRequests.length), (m) => m > n, 10_000, "a page on click");
-			await until(() => view(page), (v) => !v.row.startsWith("Loading"), 10_000, "page in");
+			await until(
+				() => Promise.resolve(relay.earlierRequests.length),
+				(m) => m > n,
+				10_000,
+				"a page on click",
+			);
+			await until(
+				() => view(page),
+				(v) => !v.row.startsWith("Loading"),
+				10_000,
+				"page in",
+			);
 		}
 		const done = await view(page);
 		assert.equal(done.row, "");
 		assert.equal(done.firstUser, "early message 0");
 		assert.equal(done.users, 80 + 1);
-		assert.deepEqual(done.dividers, ["Compacted here", "Earlier messages above: the agent now works from a summary of them"]);
+		assert.deepEqual(done.dividers, [
+			"Compacted here",
+			"Earlier messages above: the agent now works from a summary of them",
+		]);
 		await page.evaluate(() => {
 			const s = document.querySelector("agent-interface .overflow-y-auto");
 			if (s) s.scrollTop = 0;
@@ -254,6 +279,64 @@ test("earlier messages: shown on scroll, reading position kept, not stored", { t
 		);
 		assert.ok(!stored.includes("early message"), "earlier messages are not stored in the browser");
 		assert.ok(!stored.includes("compaction-marker") && !stored.includes("earlier-messages"));
+
+		// 5. Search after compaction (Tom, 2026-12-20: "this is strongly needed"): the R730 builds the chat's text from
+		// the whole session; the sidebar finds the chat by a word from before the compaction, also after this panel
+		// saves the chat again, and the panel never sends its own (context-only) text for it.
+		const WORD = "quetzalcoatlus";
+		relay.setR730Text(SID, `Help me read this article.\nearly message 0 about ${WORD}\nanswer 0`);
+		const pushesBefore = relay.textPushes.filter((id) => id === SID).length;
+		const searchFor = async (word: string) =>
+			until(
+				async () => {
+					await page.evaluate(() => {
+						if (!document.querySelector("sessions-sidebar")?.hasAttribute("open"))
+							document.querySelector<HTMLButtonElement>('button[title="Sessions"]')?.click();
+					});
+					await page.fill("sessions-sidebar input", word);
+					await new Promise((r) => setTimeout(r, 400));
+					return page.evaluate(() =>
+						Array.from(document.querySelectorAll<HTMLElement>("sessions-sidebar [data-session-id]")).map(
+							(r) => r.dataset.sessionId ?? "",
+						),
+					);
+				},
+				(ids) => ids.includes(SID),
+				60_000,
+				`the chat found by "${word}"`,
+			);
+		await searchFor(WORD);
+		await page.screenshot({ path: join(root, "tests/.out/search-after-compaction.png") });
+		// The panel saves the chat again (reload: hydrate, save, index): the R730 text stays.
+		await page.goto(page.url());
+		await until(
+			async () => {
+				await dismissPermissionDialog(page);
+				return relay.openSockets();
+			},
+			(n) => n >= 1,
+			30_000,
+			"chat open again",
+		);
+		await new Promise((r) => setTimeout(r, 2000));
+		await searchFor(WORD);
+		// At most one push, refused: the relay leaves a browser's own list update out of its answer, so the refusal
+		// is where the panel learns the R730 builds this text. After that, never again.
+		const pushesAfterFirst = relay.textPushes.filter((id) => id === SID).length;
+		assert.ok(pushesAfterFirst - pushesBefore <= 1, `pushes: ${pushesAfterFirst - pushesBefore}`);
+		await page.goto(page.url());
+		await until(
+			async () => {
+				await dismissPermissionDialog(page);
+				return relay.openSockets();
+			},
+			(n) => n >= 1,
+			30_000,
+			"chat open a third time",
+		);
+		await new Promise((r) => setTimeout(r, 2000));
+		await searchFor(WORD);
+		assert.equal(relay.textPushes.filter((id) => id === SID).length, pushesAfterFirst, "no text sent once it knows");
 	} finally {
 		await context.close();
 		relay.close();

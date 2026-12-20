@@ -98,6 +98,10 @@ export interface StandInRelay {
 	chatList(): Array<{ id: string; title: string; lastModified: string; deletedAt?: string; textAt?: string }>;
 	/** The search text a browser sent for a chat (POST /sitegeist/chats/text), as the relay keeps it. */
 	chatText(id: string): string | undefined;
+	/** Chat ids of every text a browser sent (POST /sitegeist/chats/text), refused ones included. */
+	textPushes: string[];
+	/** The R730 built this chat's text from the whole session (relay refreshChatText, textBy "r730"). */
+	setR730Text(id: string, text: string): void;
 	/** Close every panel socket (the connection died). */
 	dropSockets(): void;
 	/** Send the bridge's echo of accepted prompts that were held back (swallowPrompt) over the open sockets. */
@@ -153,7 +157,10 @@ export async function startStandInRelay(
 				if (have && (have.deletedAt || have.lastModified > c.lastModified)) beaten.add(c.id);
 				continue;
 			}
-			chatEntries.set(c.id, { ...c, id: c.id, lastModified: c.lastModified, rev: ++chatRev });
+			// Like the real relay (2026-12-20.5): a text built on the R730 stays with the entry.
+			const r730 =
+				have && !have.deletedAt && have.textBy === "r730" ? { textAt: have.textAt, textBy: have.textBy } : {};
+			chatEntries.set(c.id, { ...c, ...r730, id: c.id, lastModified: c.lastModified, rev: ++chatRev });
 			wrote.add(c.id);
 		}
 		for (const d of Array.isArray(body.deleted) ? body.deleted : []) {
@@ -182,15 +189,21 @@ export async function startStandInRelay(
 	};
 	// The chats' search text (real relay: chatTextPut / chatTextGet): a later build replaces an earlier one.
 	const chatTexts = new Map<string, string>();
+	const textPushes: string[] = [];
 	const chatTextPut = (body: Record<string, unknown>): Record<string, unknown> => {
 		const kept: string[] = [];
-		const stale: Array<{ id: string; textAt: string }> = [];
+		const stale: Array<{ id: string; textAt: string; textBy?: string }> = [];
 		for (const t of Array.isArray(body.texts) ? body.texts : []) {
 			if (!isRecord(t) || typeof t.id !== "string" || typeof t.textAt !== "string" || typeof t.text !== "string")
 				continue;
 			const have = chatEntries.get(t.id);
 			if (have?.deletedAt) continue;
+			textPushes.push(t.id);
 			const at = typeof have?.textAt === "string" ? have.textAt : "";
+			if (have?.textBy === "r730") {
+				stale.push({ id: t.id, textAt: at, textBy: "r730" });
+				continue;
+			}
 			if (at >= t.textAt) {
 				stale.push({ id: t.id, textAt: at });
 				continue;
@@ -217,7 +230,7 @@ export async function startStandInRelay(
 			const e = chatEntries.get(id);
 			const text = chatTexts.get(id);
 			return e && !e.deletedAt && typeof e.textAt === "string" && text !== undefined
-				? [{ id, agentId: e.agentId, textAt: e.textAt, text }]
+				? [{ id, agentId: e.agentId, textAt: e.textAt, text, ...(e.textBy === "r730" ? { textBy: "r730" } : {}) }]
 				: [];
 		}),
 		more: false,
@@ -363,7 +376,16 @@ export async function startStandInRelay(
 			while (start > 0 && isResult(items[start])) start--;
 			const total = items.filter((m) => !(isRecord(m) && m.role === "compactionMarker")).length;
 			await new Promise((r) => setTimeout(r, 200)); // a real page takes a moment: the row shows "Loading"
-			res.end(JSON.stringify({ ok: true, sessionId, before: items.length, total, start, messages: items.slice(start, end) }));
+			res.end(
+				JSON.stringify({
+					ok: true,
+					sessionId,
+					before: items.length,
+					total,
+					start,
+					messages: items.slice(start, end),
+				}),
+			);
 		} else if (url.split("?")[0] === session && req.method === "GET") {
 			hydrateQueries.push(url.split("?")[1] ?? "");
 			res.end(
@@ -727,6 +749,13 @@ export async function startStandInRelay(
 				...(typeof e.textAt === "string" ? { textAt: e.textAt } : {}),
 			})),
 		chatText: (id) => chatTexts.get(id),
+		textPushes,
+		setR730Text: (id, text) => {
+			const have = chatEntries.get(id);
+			if (!have) throw new Error(`no list entry for ${id}`);
+			chatTexts.set(id, text);
+			chatEntries.set(id, { ...have, textAt: new Date().toISOString(), textBy: "r730", rev: ++chatRev });
+		},
 		get runs() {
 			return runState.runs;
 		},

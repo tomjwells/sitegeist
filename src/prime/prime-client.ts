@@ -187,7 +187,7 @@ export async function primeChatsSync(body: Json): Promise<{ storeId: string; rev
 /** Send chats' search text to the R730 (chat-text.ts). Answer: which were kept, and which it has a later form of. */
 export async function primeChatTextPush(
 	texts: Array<{ id: string; agentId: string; textAt: string; text: string }>,
-): Promise<{ kept: string[]; stale: Array<{ id: string; textAt: string }> }> {
+): Promise<{ kept: string[]; stale: Array<{ id: string; textAt: string; textBy?: "r730" }> }> {
 	const sync = ((await getSitegeistStorage().settings.get<string>(SYNC_URL_SETTING)) ?? DEFAULT_SYNC_URL).trim();
 	const token = await proxyToken();
 	const res = await fetch(`${sync.replace(/\/$/, "")}/chats/text`, {
@@ -203,7 +203,7 @@ export async function primeChatTextPush(
 	const stale = Array.isArray(parsed.stale)
 		? parsed.stale.flatMap((s: unknown) =>
 				isJson(s) && typeof s.id === "string" && typeof s.textAt === "string"
-					? [{ id: s.id, textAt: s.textAt }]
+					? [{ id: s.id, textAt: s.textAt, ...(s.textBy === "r730" ? { textBy: "r730" as const } : {}) }]
 					: [],
 			)
 		: [];

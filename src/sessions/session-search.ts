@@ -22,6 +22,8 @@ export interface SearchRecord {
 	aliases?: string[];
 	/** Set when the text was fetched from the R730 (its textAt, prime/chat-text.ts); such a text is not sent back. */
 	textFrom?: string;
+	/** Built on the R730 from the agent's whole session (2026-12-20): saves here keep it, never rebuild it. */
+	textBy?: "r730";
 }
 
 export interface SearchEntry {

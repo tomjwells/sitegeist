@@ -34,6 +34,8 @@ export interface RemoteChat {
 	deletedAt?: string;
 	/** The R730 keeps the chat's search text, built from the chat as it was at this time (chat-text.ts). */
 	textAt?: string;
+	/** "r730": that text was built on the R730 from the agent's whole session (2026-12-20.5): never replaced here. */
+	textBy?: "r730";
 	rev: number;
 }
 
@@ -71,6 +73,7 @@ export function remoteChatOf(v: unknown): RemoteChat | undefined {
 		...(isFields(v.usage) ? { usage: v.usage } : {}),
 		...(typeof v.deletedAt === "string" ? { deletedAt: v.deletedAt } : {}),
 		...(typeof v.textAt === "string" ? { textAt: v.textAt } : {}),
+		...(v.textBy === "r730" ? { textBy: "r730" as const } : {}),
 	};
 }
 
@@ -145,16 +148,21 @@ export interface ChatListSyncState {
 	sent: Record<string, string>;
 	/** Chat id -> what the R730's search text for it is built from ("" = none), as last heard (chat-text.ts). */
 	textAt: Record<string, string>;
+	/** Chats whose R730 text is built on the R730 (textBy "r730"): pulled, never built or sent here. */
+	textByR730: Record<string, true>;
 }
 
 export function syncStateOf(v: unknown): ChatListSyncState {
 	if (!isFields(v) || typeof v.storeId !== "string" || typeof v.rev !== "number" || !isFields(v.sent))
-		return { storeId: "", rev: 0, sent: {}, textAt: {} };
+		return { storeId: "", rev: 0, sent: {}, textAt: {}, textByR730: {} };
 	const sent: Record<string, string> = {};
 	for (const [id, at] of Object.entries(v.sent)) if (typeof at === "string") sent[id] = at;
 	const textAt: Record<string, string> = {};
 	if (isFields(v.textAt)) for (const [id, at] of Object.entries(v.textAt)) if (typeof at === "string") textAt[id] = at;
-	return { storeId: v.storeId, rev: v.rev, sent, textAt };
+	const textByR730: Record<string, true> = {};
+	if (isFields(v.textByR730))
+		for (const [id, on] of Object.entries(v.textByR730)) if (on === true) textByR730[id] = true;
+	return { storeId: v.storeId, rev: v.rev, sent, textAt, textByR730 };
 }
 
 /** A chat deleted in this browser that the R730 has not been told about yet. */
