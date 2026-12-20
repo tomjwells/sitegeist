@@ -17,6 +17,12 @@ import type { Attachment, UserMessageWithAttachments } from "@mariozechner/pi-we
 import { formatBytes, isLostRawFile, isRawFile, withoutBlob } from "../attachments/raw-files.js";
 import type { AutoResumeMessage } from "../messages/AutoResumeMessage.js";
 import type { DuoModeMessage } from "../messages/DuoModeMessage.js";
+import {
+	type CompactionMarkerMessage,
+	type EarlierMessagesRow,
+	LOAD_EARLIER_EVENT,
+	type LoadEarlierDetail,
+} from "../messages/EarlierMessages.js";
 import { fitImageForModel, type ImageFit } from "../utils/model-image.js";
 import { buildAttachmentsSection, compactAttachmentsText, hasAttachmentsBlock } from "./attachments-text.js";
 import { bridgeNoticeToast, isBridgeNotice } from "./bridge-notice.js";
@@ -38,6 +44,7 @@ import {
 	PrimeSocket,
 	primeCreateSession,
 	primeDequeue,
+	primeEarlier,
 	primeHoldQueued,
 	primeHydrate,
 	primeModels,
@@ -158,6 +165,43 @@ const toAgentMessages = (list: unknown[]): AgentMessage[] => {
 	}
 	return stripBrowserContext(out);
 };
+
+/** A page of earlier messages for the list: the bridge's compaction markers become dividers, the rest as the history. */
+function earlierToAgentMessages(list: Json[]): AgentMessage[] {
+	const out: AgentMessage[] = [];
+	let run: Json[] = [];
+	for (const m of list) {
+		if (m.role !== "compactionMarker") {
+			run.push(m);
+			continue;
+		}
+		out.push(...toAgentMessages(run));
+		run = [];
+		const marker: CompactionMarkerMessage = {
+			role: "compaction-marker",
+			current: false,
+			timestamp: typeof m.timestamp === "number" ? m.timestamp : 0,
+		};
+		out.push(marker);
+	}
+	out.push(...toAgentMessages(run));
+	return out;
+}
+
+/** Messages before the agent's current context loaded so far (EarlierMessages.ts). Positions are the R730's. */
+interface EarlierState {
+	/** Where the agent's current context starts; a new compaction moves it and the loaded pages are dropped. */
+	contextStart: number;
+	/** Position of the oldest loaded message: the next page ends here. 0: everything is loaded. */
+	cursor: number;
+	total: number;
+	/** How many of the R730's messages are loaded (dividers not counted). */
+	loadedCount: number;
+	loaded: AgentMessage[];
+	loading: boolean;
+	error?: string;
+}
+const EARLIER_PAGE = 100;
 
 // The side panel prepends "[sitegeist browser context] … [/sitegeist browser context]" to what Tom typed so
 // prime knows the tab/tools; that is for the model, not for the transcript or the session title.
@@ -293,6 +337,13 @@ export class PrimeRemoteAgent extends Agent {
 	private readonly delivering = new Set<string>();
 	/** When the chat's history was last loaded from the bridge; a send accepted before that is already in it. */
 	private hydratedAt = 0;
+	private earlier: EarlierState | undefined;
+	private readonly onLoadEarlier = (e: Event): void => {
+		if (!(e instanceof CustomEvent)) return;
+		const detail: unknown = e.detail;
+		if (!isJson(detail) || detail.sessionId !== this.primeSessionId || !(detail.row instanceof HTMLElement)) return;
+		void this.loadEarlier(detail.row);
+	};
 	private attachRetryTimer: ReturnType<typeof setTimeout> | undefined;
 	private attachAttempt = 0;
 	/** A brand-new chat has no socket to announce "back online": its failed first send retries on a timer. */
@@ -358,6 +409,7 @@ export class PrimeRemoteAgent extends Agent {
 		// AgentInterface only wires its own streamFn/getApiKey when these are missing.
 		this.getApiKey = async () => "remote";
 		window.addEventListener("online", this.onBrowserOnline);
+		window.addEventListener(LOAD_EARLIER_EVENT, this.onLoadEarlier);
 	}
 
 	override get state(): AgentState {
@@ -424,6 +476,7 @@ export class PrimeRemoteAgent extends Agent {
 			this.pendingEchoes = [];
 			const history = toAgentMessages(h.messages);
 			this.remote.messages = [...history, ...artifacts, ...unsent, ...this.reconcileQueued(h.queue, history)];
+			this.takeEarlier(h.earlier);
 			ensurePrimeToolRenderers(history);
 			runningTools.seed(this.runKey(), h.runs);
 			turnStatus.seed(this.runKey(), h.turn, this.remote.isStreaming);
@@ -441,6 +494,94 @@ export class PrimeRemoteAgent extends Agent {
 					void this.attach().catch(() => undefined);
 				}, delay);
 			throw err;
+		}
+	}
+
+	// ---- earlier messages (before the agent's last compaction; EarlierMessages.ts) ------------------------------
+
+	/** After a hydrate: keep the loaded pages while the context starts at the same place, else start again. */
+	private takeEarlier(e: { before: number; total: number } | undefined): void {
+		if (!e || e.total <= 0 || e.before <= 0) this.earlier = undefined;
+		else if (!this.earlier || this.earlier.contextStart !== e.before)
+			this.earlier = {
+				contextStart: e.before,
+				cursor: e.before,
+				total: e.total,
+				loadedCount: 0,
+				loaded: [],
+				loading: false,
+			};
+		this.applyEarlierHead();
+	}
+
+	/** The rows above the agent's current context: the "Show earlier" row, the loaded pages, the divider. */
+	private earlierHead(): AgentMessage[] {
+		const e = this.earlier;
+		const sessionId = this.primeSessionId;
+		if (!e || !sessionId) return [];
+		const head: AgentMessage[] = [];
+		if (e.cursor > 0) {
+			const row: EarlierMessagesRow = {
+				role: "earlier-messages",
+				sessionId,
+				remaining: Math.max(e.total - e.loadedCount, 1),
+				loading: e.loading,
+				...(e.error ? { error: e.error } : {}),
+				timestamp: 0,
+			};
+			head.push(row);
+		}
+		head.push(...e.loaded);
+		const divider: CompactionMarkerMessage = { role: "compaction-marker", current: true, timestamp: 0 };
+		head.push(divider);
+		return head;
+	}
+
+	/** Replace the rows above the current context (everything up to the current divider) with earlierHead(). */
+	private applyEarlierHead(): void {
+		const list = this.remote.messages;
+		const cut = list.findIndex((m) => m.role === "compaction-marker" && m.current);
+		const rest = cut >= 0 ? list.slice(cut + 1) : list.filter((m) => m.role !== "earlier-messages");
+		this.remote.messages = [...this.earlierHead(), ...rest];
+	}
+
+	/**
+	 * Load the next page of earlier messages above the ones shown. `row` is the "Show earlier" row: the reading
+	 * position is kept (the page goes in above what is on screen, so the scroll offset grows by its height).
+	 */
+	async loadEarlier(row?: HTMLElement): Promise<void> {
+		const e = this.earlier;
+		const sessionId = this.primeSessionId;
+		if (!e || !sessionId || e.loading || e.cursor <= 0) return;
+		e.loading = true;
+		delete e.error;
+		this.applyEarlierHead();
+		this.emitRemote({ type: "turn_start" }); // repaint the row
+		try {
+			const page = await primeEarlier(this.agentId, sessionId, e.cursor, EARLIER_PAGE);
+			if (this.earlier !== e) return; // a new compaction or another chat meanwhile
+			const scroller = row?.closest(".overflow-y-auto");
+			const heightBefore = scroller?.scrollHeight ?? 0;
+			const topBefore = scroller?.scrollTop ?? 0;
+			const messages = earlierToAgentMessages(page.messages);
+			ensurePrimeToolRenderers(messages);
+			e.loaded = [...messages, ...e.loaded];
+			e.loadedCount += page.messages.filter((m) => m.role !== "compactionMarker").length;
+			e.cursor = page.start < e.cursor ? page.start : 0; // a page that does not move the cursor ends the list
+			e.total = page.total;
+			e.loading = false;
+			this.applyEarlierHead();
+			this.emitRemote({ type: "turn_start" });
+			if (scroller) {
+				for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+				scroller.scrollTop = topBefore + (scroller.scrollHeight - heightBefore);
+			}
+		} catch (err) {
+			if (this.earlier !== e) return;
+			e.loading = false;
+			e.error = describeSendError(err);
+			this.applyEarlierHead();
+			this.emitRemote({ type: "turn_start" });
 		}
 	}
 
@@ -681,6 +822,7 @@ export class PrimeRemoteAgent extends Agent {
 		if (this.newChatRetryTimer) clearTimeout(this.newChatRetryTimer);
 		this.newChatRetryTimer = undefined;
 		window.removeEventListener("online", this.onBrowserOnline);
+		window.removeEventListener(LOAD_EARLIER_EVENT, this.onLoadEarlier);
 		if (this.selfCheckTimer) clearInterval(this.selfCheckTimer);
 		this.selfCheckTimer = undefined;
 		this.socket?.close();
@@ -1462,6 +1604,7 @@ export class PrimeRemoteAgent extends Agent {
 
 	override reset(): void {
 		this.detach();
+		this.earlier = undefined;
 		this.remote.messages = [];
 		this.remote.isStreaming = false;
 		this.remote.streamMessage = null;

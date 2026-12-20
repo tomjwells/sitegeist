@@ -48,6 +48,7 @@ import { SkillsTab } from "./dialogs/SkillsTab.js";
 import { UserScriptsPermissionDialog } from "./dialogs/UserScriptsPermissionDialog.js";
 import { registerAutoResumeRenderer } from "./messages/AutoResumeMessage.js";
 import { registerDuoModeRenderer } from "./messages/DuoModeMessage.js";
+import { registerEarlierMessagesRenderers } from "./messages/EarlierMessages.js";
 import { browserMessageTransformer } from "./messages/message-transformer.js";
 import { createNavigationMessage, registerNavigationRenderer } from "./messages/NavigationMessage.js";
 import { registerUserMessageRenderer } from "./messages/UserMessageRenderer.js";
@@ -138,6 +139,7 @@ import { selectionToLatex, selectionToMarkdown } from "./utils/selection-markdow
 // Register custom message renderers
 registerNavigationRenderer();
 registerDuoModeRenderer();
+registerEarlierMessagesRenderers();
 registerAutoResumeRenderer();
 registerExtractImageRenderer();
 
@@ -602,6 +604,15 @@ const generateTitle = (messages: AgentMessage[]): string => {
 };
 
 /**
+ * The browser's copy of an R730 chat starts at the agent's current context: earlier messages loaded with "Show
+ * earlier messages" (EarlierMessages.ts) come from the R730 again on demand and are not stored.
+ */
+const currentContextOnly = (messages: AgentMessage[]): AgentMessage[] => {
+	const cut = messages.findIndex((m) => m.role === "compaction-marker" && m.current);
+	return cut >= 0 ? messages.slice(cut + 1) : messages;
+};
+
+/**
  * A chat goes into the list once it has a reply - or, for an R730 chat, as soon as the R730 has it (a session id and
  * a first message). Tom, 2026-10-25: a new Jennifer chat never reached the list - the panel left it before the first
  * reply arrived, so only the R730 knew it existed.
@@ -716,7 +727,7 @@ const saveSession = async () => {
 			...(onR730 ? { sgStored: STORED_FORMAT } : {}),
 		};
 		const kept = onR730
-			? { ...state, messages: slimForStorage(state.messages, (m) => isUnsent(m) || isQueued(m)) }
+			? { ...state, messages: slimForStorage(currentContextOnly(state.messages), (m) => isUnsent(m) || isQueued(m)) }
 			: state;
 
 		await storage.sessions.saveSession(currentSessionId, kept, metadata, currentTitle);

@@ -72,6 +72,8 @@ export interface StandInRelay {
 	readonly modelListRequests: number;
 	/** The query string of each hydrate (GET …/sessions/<id>), in order: "images=refs" from a panel that draws pictures by link. */
 	hydrateQueries: string[];
+	/** The query string of each GET …/earlier (a page of earlier messages), in order. */
+	earlierRequests: string[];
 	/** Picture fetches (GET …/images/<hash>), in order. */
 	imageRequests: Array<{ hash: string; query: string; authorization: string }>;
 	/** The query string of each panel socket (…/ws?offset=N&images=refs&token=…), in order. */
@@ -121,10 +123,17 @@ export async function startStandInRelay(
 		models?: unknown[];
 		/** The chat's picture store, by hash: what GET …/images/<hash> serves (the real relay fills it from the history). */
 		images?: Record<string, { bytes: Buffer; mimeType: string }>;
+		/**
+		 * Messages before the agent's current context (before its last compaction), as the bridge's
+		 * /transcript/earlier lists them ({ role: "compactionMarker" } for an older compaction). The hydrate then
+		 * carries `earlier`, and GET …/earlier?before=&limit= hands out pages like the real relay.
+		 */
+		earlier?: unknown[];
 	} = {},
 ): Promise<StandInRelay> {
 	const rpcCalls: Array<Record<string, unknown>> = [];
 	const hydrateQueries: string[] = [];
+	const earlierRequests: string[] = [];
 	const imageRequests: Array<{ hash: string; query: string; authorization: string }> = [];
 	const socketQueries: string[] = [];
 	// The shared chat list, with the real relay's rules (cors-proxy server.ts chatsSync): the later change wins, a
@@ -344,6 +353,17 @@ export async function startStandInRelay(
 					watching: false,
 				}),
 			);
+		} else if (url.split("?")[0] === `${session}/earlier` && req.method === "GET" && opts.earlier) {
+			const items = opts.earlier;
+			const params = new URL(url, "http://x").searchParams;
+			earlierRequests.push(url.split("?")[1] ?? "");
+			const end = Math.min(Number(params.get("before") ?? items.length), items.length);
+			let start = Math.max(0, end - Number(params.get("limit") ?? 100));
+			const isResult = (m: unknown): boolean => isRecord(m) && m.role === "toolResult";
+			while (start > 0 && isResult(items[start])) start--;
+			const total = items.filter((m) => !(isRecord(m) && m.role === "compactionMarker")).length;
+			await new Promise((r) => setTimeout(r, 200)); // a real page takes a moment: the row shows "Loading"
+			res.end(JSON.stringify({ ok: true, sessionId, before: items.length, total, start, messages: items.slice(start, end) }));
 		} else if (url.split("?")[0] === session && req.method === "GET") {
 			hydrateQueries.push(url.split("?")[1] ?? "");
 			res.end(
@@ -361,6 +381,14 @@ export async function startStandInRelay(
 					queue: queue.map((i) => ({ id: i.id, text: i.text, at: i.at, ...(i.held ? { held: true } : {}) })),
 					...(runState.runs ?? {}),
 					...(turnState.turn ? { turn: turnState.turn } : {}),
+					...(opts.earlier
+						? {
+								earlier: {
+									before: opts.earlier.length,
+									total: opts.earlier.filter((m) => !(isRecord(m) && m.role === "compactionMarker")).length,
+								},
+							}
+						: {}),
 				}),
 			);
 		} else if (url.split("?")[0] === `${session}/running` && req.method === "GET") {
@@ -687,6 +715,7 @@ export async function startStandInRelay(
 		openSockets: () => sockets.length,
 		rpcCalls,
 		hydrateQueries,
+		earlierRequests,
 		imageRequests,
 		socketQueries,
 		chatList: () =>

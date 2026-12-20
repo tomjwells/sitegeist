@@ -141,6 +141,19 @@ export interface PrimeHydration {
 	runs: Json;
 	/** The relay's view of this chat's turn (turn-status.ts); undefined from relays before 2026-11-15.5. */
 	turn: unknown;
+	/**
+	 * Messages before the agent's current context (before its last compaction): `before` = where the context starts
+	 * (the cursor of the first page), `total` = how many. Undefined from relays before 2026-12-20.4 or bridges before
+	 * 0.19.179, and for a chat that was never compacted.
+	 */
+	earlier?: { before: number; total: number };
+}
+
+/** One page of earlier messages: `messages` sit at positions start…before-1; the next page is asked for with start. */
+export interface PrimeEarlierPage {
+	start: number;
+	total: number;
+	messages: Json[];
 }
 
 /**
@@ -241,6 +254,35 @@ export async function primeHydrate(agentId: string, sessionId: string): Promise<
 		queue: queuedItems(r.queue),
 		runs: { now: r.now, running: r.running, toolDurations: r.toolDurations },
 		turn: r.turn,
+		...(isJson(r.earlier) && typeof r.earlier.before === "number" && typeof r.earlier.total === "number"
+			? { earlier: { before: r.earlier.before, total: r.earlier.total } }
+			: {}),
+	};
+}
+
+/**
+ * Earlier messages of a chat, the page ending just before `before` (Tom, 2026-12-20: "Sitegeist not showing whole
+ * conversation history": after a compaction the R730 handed out only the agent's current context). Pictures as links.
+ */
+export async function primeEarlier(
+	agentId: string,
+	sessionId: string,
+	before: number,
+	limit = 100,
+): Promise<PrimeEarlierPage> {
+	const r = await request(
+		agentId,
+		"GET",
+		`/sessions/${encodeURIComponent(sessionId)}/earlier?before=${before}&limit=${limit}&images=refs`,
+		undefined,
+		90_000,
+	);
+	if (r.ok !== true || typeof r.start !== "number" || !Array.isArray(r.messages))
+		throw new Error("prime relay: earlier messages not available");
+	return {
+		start: r.start,
+		total: typeof r.total === "number" ? r.total : 0,
+		messages: r.messages.filter(isJson),
 	};
 }
 
