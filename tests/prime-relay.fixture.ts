@@ -49,6 +49,17 @@ export interface StandInRelay {
 	 * the user message, an answer "Answer: <text>", agent_end.
 	 */
 	endTurn(): void;
+	/**
+	 * Steers sent mid-turn wait unread in the agent (like pi between two steps) until readSteers(); while they wait
+	 * they can be taken back (POST …/retract) and a Stop with clearQueue hands them back (relay 2026-12-20.1).
+	 */
+	holdSteers: boolean;
+	/** The agent reaches its next step: every waiting steer is read (echoed into the chat). */
+	readSteers(): void;
+	/** Texts of the steers the agent has not read yet. */
+	unreadSteers(): string[];
+	/** Calls to POST …/rewind (the text asked for). */
+	rewinds: string[];
 	/** Texts waiting in the relay's queue (Queue / Alt+Enter), in order. */
 	queued(): string[];
 	/** The relay lost its queue (a wiped disk): the waiting items are gone without having run. */
@@ -256,7 +267,9 @@ export async function startStandInRelay(
 	};
 	const prime = "/sitegeist/agents/prime";
 	const session = `${prime}/sessions/${sessionId}`;
-	const relayState = { offline: false, swallowPrompt: false, repeats: 0 };
+	const relayState = { offline: false, swallowPrompt: false, repeats: 0, holdSteers: false };
+	const waitingSteers: Array<{ id: string; message: string }> = [];
+	const rewinds: string[] = [];
 	const runState: { runs: Record<string, unknown> | undefined } = { runs: undefined };
 	const turnState: { turn: Record<string, unknown> | undefined; requests: number } = { turn: undefined, requests: 0 };
 	const runningOutput = new Map<string, string>();
@@ -429,9 +442,13 @@ export async function startStandInRelay(
 				}
 				if (id) accepted.set(id, new Date().toISOString());
 				prompts.push(body);
+				res.end(JSON.stringify({ ok: true, id: `bridge-${prompts.length}` }));
+				if (relayState.holdSteers) {
+					waitingSteers.push({ id: id ?? "", message: text });
+					return;
+				}
 				history.push(user(text));
 				emit([{ type: "message_end", message: user(text) }]);
-				res.end(JSON.stringify({ ok: true, id: `bridge-${prompts.length}` }));
 				return;
 			}
 			if (id) accepted.set(id, new Date().toISOString());
@@ -518,11 +535,65 @@ export async function startStandInRelay(
 				queue.splice(at, 1);
 				res.end(JSON.stringify({ ok: true, found: true, removed: true }));
 			}
+		} else if (url === `${session}/retract` && req.method === "POST") {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+			const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+			const wantId = isRecord(parsed) && typeof parsed.clientMessageId === "string" ? parsed.clientMessageId : "";
+			const at = waitingSteers.findIndex((w) => w.id === wantId);
+			if (at >= 0) waitingSteers.splice(at, 1);
+			res.end(JSON.stringify({ ok: true, retracted: at >= 0, restored: waitingSteers.length }));
+		} else if (url === `${session}/rewind` && req.method === "POST") {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+			const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+			const want = isRecord(parsed) && typeof parsed.text === "string" ? parsed.text : "";
+			rewinds.push(want);
+			let last = -1;
+			history.forEach((m, i) => {
+				if (isRecord(m) && m.role === "user") last = i;
+			});
+			const lastText = last >= 0 ? JSON.stringify(history[last]) : "";
+			if (busy || last < 0 || !want || !lastText.includes(JSON.stringify(want).slice(1, -1))) {
+				res.statusCode = 409;
+				res.end(
+					JSON.stringify({
+						ok: false,
+						rewound: false,
+						error: busy
+							? "the agent is working; stop the turn first"
+							: "only the chat's last message can be taken back, and this is not it (any more)",
+					}),
+				);
+				return;
+			}
+			history.splice(last);
+			offset += 1;
+			res.end(JSON.stringify({ ok: true, rewound: true }));
 		} else if (url.startsWith(`${session}/rpc`)) {
 			const chunks: Buffer[] = [];
 			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
 			const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 			if (isRecord(parsed)) rpcCalls.push(parsed);
+			if (isRecord(parsed) && parsed.type === "abort") {
+				// Stop. With clearQueue the unread steers are handed back; without, pi delivers them on the way out.
+				const cleared = parsed.clearQueue === true ? waitingSteers.splice(0).map((w) => w.message) : [];
+				const events: unknown[] = [];
+				for (const w of waitingSteers.splice(0)) {
+					history.push(user(w.message));
+					events.push({ type: "message_end", message: user(w.message) });
+				}
+				const wasBusy = busy;
+				busy = false;
+				res.end(
+					JSON.stringify({
+						ok: true,
+						response: { success: true, command: "abort", data: { steering: cleared, followUp: [] } },
+					}),
+				);
+				if (wasBusy) emit([...events, { type: "agent_end", messages: [] }]);
+				return;
+			}
 			const data =
 				isRecord(parsed) && parsed.type === "get_state"
 					? { model: STAND_IN_MODEL, thinkingLevel: "high", isStreaming: false }
@@ -594,6 +665,20 @@ export async function startStandInRelay(
 			busy = false;
 			runQueued();
 		},
+		get holdSteers() {
+			return relayState.holdSteers;
+		},
+		set holdSteers(v: boolean) {
+			relayState.holdSteers = v;
+		},
+		readSteers: () => {
+			for (const w of waitingSteers.splice(0)) {
+				history.push(user(w.message));
+				emit([{ type: "message_end", message: user(w.message) }]);
+			}
+		},
+		unreadSteers: () => waitingSteers.map((w) => w.message),
+		rewinds,
 		queued: () => queue.map((i) => i.text),
 		dropQueue: () => {
 			queue.length = 0;

@@ -283,6 +283,31 @@ export async function primeQueue(
 }
 
 /** Take a waiting message out of the relay's queue. `found: false` when it already went in (or was never there). */
+/**
+ * Take back a message sent into the running turn that the agent has not read yet (relay 2026-12-20.1, pi chats): the
+ * turn keeps running. retracted:false = it was no longer waiting (already read).
+ */
+export async function primeRetract(
+	agentId: string,
+	sessionId: string,
+	clientMessageId: string,
+	text: string,
+): Promise<{ retracted: boolean; lost: number }> {
+	const r = await request(
+		agentId,
+		"POST",
+		`/sessions/${encodeURIComponent(sessionId)}/retract`,
+		{ clientMessageId, text },
+		45_000,
+	);
+	return { retracted: r.retracted === true, lost: Array.isArray(r.lost) ? r.lost.length : 0 };
+}
+
+/** Take back the chat's last user message after the agent has read it (pi fork from just before it). Idle chats only. */
+export async function primeRewind(agentId: string, sessionId: string, text: string): Promise<void> {
+	await request(agentId, "POST", `/sessions/${encodeURIComponent(sessionId)}/rewind`, { text }, 120_000);
+}
+
 /** Send a queued item now (relay 2026-12-16.1): mid-turn it steers, idle it goes in as a prompt. */
 export async function primeSendQueuedNow(
 	agentId: string,

@@ -15,7 +15,11 @@ export interface SendState {
 	 * "queued": the R730 has it in its follow-up queue (sent with Queue / Alt+Enter while a turn ran); it runs when
 	 * the current turn ends, and the bubble stays at the bottom of the chat until then (Tom, 2026-10-25).
 	 */
-	state: "sending" | "failed" | "queued";
+	/**
+	 * "unread": sent into a running turn (a steer) and accepted, but the agent has not read it yet (it reads at its next
+	 * step). It can still be taken back without stopping the turn (Tom, 2026-12-20). Gone when the agent's echo arrives.
+	 */
+	state: "sending" | "failed" | "queued" | "unread";
 	/** "followUp": sent with Queue / Alt+Enter - waits for the turn to end instead of steering it. */
 	mode?: "followUp";
 	/** Failed, and only a click sends it again (e.g. a queued message the relay no longer lists: cancelled elsewhere?). */
@@ -37,7 +41,10 @@ export function sendStateOf(message: unknown): SendState | undefined {
 	const raw: unknown = (message as Record<string, unknown>)[SEND_FIELD];
 	if (typeof raw !== "object" || raw === null) return undefined;
 	const r = raw as Record<string, unknown>;
-	if (typeof r.id !== "string" || (r.state !== "sending" && r.state !== "failed" && r.state !== "queued"))
+	if (
+		typeof r.id !== "string" ||
+		(r.state !== "sending" && r.state !== "failed" && r.state !== "queued" && r.state !== "unread")
+	)
 		return undefined;
 	return {
 		id: r.id,
@@ -87,7 +94,7 @@ export function takeNextSendMode(): "followUp" | undefined {
 export const SEND_ACTION_EVENT = "sg-send-action";
 export interface SendActionDetail {
 	id: string;
-	action: "retry" | "discard" | "cancel" | "edit" | "send-now" | "hold" | "release";
+	action: "retry" | "discard" | "cancel" | "edit" | "send-now" | "hold" | "release" | "take-back" | "take-back-last";
 }
 export function sendActionOf(event: Event): SendActionDetail | undefined {
 	const detail: unknown = event instanceof CustomEvent ? event.detail : undefined;
@@ -100,7 +107,9 @@ export function sendActionOf(event: Event): SendActionDetail | undefined {
 			d.action === "edit" ||
 			d.action === "send-now" ||
 			d.action === "hold" ||
-			d.action === "release")
+			d.action === "release" ||
+			d.action === "take-back" ||
+			d.action === "take-back-last")
 		? { id: d.id, action: d.action }
 		: undefined;
 }

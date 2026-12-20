@@ -262,7 +262,13 @@ document.addEventListener(SEND_ACTION_EVENT, (event: Event) => {
 	if (action.action === "retry") prime.retrySend(action.id);
 	else if (action.action === "discard") prime.discardSend(action.id);
 	else if (action.action === "send-now") void prime.sendQueuedNow(action.id);
-	else if (action.action === "hold" || action.action === "release")
+	else if (action.action === "take-back") void prime.takeBackUnread(action.id);
+	else if (action.action === "take-back-last") {
+		// the bubble that was clicked names the message (the event's target is the bubble)
+		const bubble = event.target instanceof Element ? event.target.closest("sitegeist-user-message") : null;
+		const message: unknown = bubble && "message" in bubble ? bubble.message : undefined;
+		if (message && typeof message === "object") void prime.takeBackLast(message as AgentMessage); // a bubble's message is the agent's own message object
+	} else if (action.action === "hold" || action.action === "release")
 		void prime.holdQueued(action.id, action.action === "hold");
 	else {
 		const editing = action.action === "edit";
@@ -1066,6 +1072,17 @@ const createAgent = async (
 		prime.onStatusChange = () => renderApp();
 		prime.onNotice = (message: string) => {
 			Toast.error(message, 8000);
+			renderApp();
+		};
+		// Messages taken back from the agent (Take back, or Stop with unread messages): text and files return to the
+		// prompt box, oldest first (Tom, 2026-12-20).
+		prime.onInfo = (message: string) => Toast.success(message, 6000);
+		prime.onTakenBack = (items) => {
+			for (const item of [...items].reverse()) {
+				if (item.text.trim()) putBackPromptDraft(draftScope(), currentSessionId, item.text);
+				if (item.attachments.length > 0)
+					void putBackDraftAttachments(draftScope(), currentSessionId, item.attachments);
+			}
 			renderApp();
 		};
 		// telegram_attach in a browser session: the artifacts panel is the destination. Text-like files are

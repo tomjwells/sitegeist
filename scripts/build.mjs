@@ -171,6 +171,12 @@ const piWebUiPatches = [
 				replace: `if ((!this.isStreaming || ${PRIME}) && !this.processingFiles && (this.value.trim() || this.attachments.length > 0)) {\n                    if (e.altKey && this.isStreaming) __sgMarkNextSendQueued();\n                    this.handleSend();`,
 			},
 			{
+				// Stop: named, and it says what happens to messages the agent has not read yet (2026-12-20)
+				find: 'onClick: this.onAbort,\n                children: icon(Square, "sm"),\n                className: "h-8 w-8",',
+				replace:
+					'onClick: this.onAbort,\n                children: icon(Square, "sm"),\n                title: "Stop the turn. Messages the agent has not read yet come back to this box",\n                className: "h-8 w-8 sg-stop",',
+			},
+			{
 				find: 'placeholder=${i18n("Type a message...")}',
 				replace: `placeholder=\${this.isStreaming && ${PRIME} ? "Enter steers now · Alt+Enter queues it for after this turn" : i18n("Type a message...")}`,
 			},

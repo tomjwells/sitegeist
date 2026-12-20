@@ -43,6 +43,8 @@ import {
 	primeModels,
 	primePrompt,
 	primeQueue,
+	primeRetract,
+	primeRewind,
 	primeRpc,
 	primeSendQueuedNow,
 	primeTurn,
@@ -59,6 +61,7 @@ import {
 	takeNextSendMode,
 	withSendState,
 } from "./send-state.js";
+import { setTakeBackState } from "./take-back.js";
 import { ensurePrimeToolRenderers } from "./tool-renderer.js";
 import { AUTO_RESUME_MARK, autoResumeTime, turnStatus } from "./turn-status.js";
 
@@ -367,6 +370,7 @@ export class PrimeRemoteAgent extends Agent {
 	}
 
 	private emitRemote(e: AgentEvent): void {
+		this.publishTakeBack();
 		for (const listener of this.remoteListeners) {
 			try {
 				listener(e);
@@ -374,6 +378,20 @@ export class PrimeRemoteAgent extends Agent {
 				console.error("[prime] listener failed", err);
 			}
 		}
+	}
+
+	/** Which message "Take back" applies to after it was read: the last user message the agent has. */
+	private publishTakeBack(): void {
+		let last: AgentMessage | undefined;
+		for (let i = this.remote.messages.length - 1; i >= 0 && !last; i--) {
+			const m = this.remote.messages[i];
+			if (m && (m.role === "user" || m.role === "user-with-attachments") && !sendStateOf(m)) last = m;
+		}
+		setTakeBackState({
+			enabled: this.primeSessionId !== undefined, // pi and prime both fork (probed on both, 2026-12-20)
+			streaming: this.remote.isStreaming,
+			last,
+		});
 	}
 
 	private setStatus(status: PrimeStatus, detail = ""): void {
@@ -893,7 +911,10 @@ export class PrimeRemoteAgent extends Agent {
 		// The echo can arrive over the socket before this answer: then it has already replaced the bubble.
 		const current = this.findSend(id);
 		if (!current) return;
-		const sent = withSendState(current, undefined);
+		const sent = withSendState(
+			current,
+			r.steered && this.harness === "pi" ? { id, state: "unread", at: Date.now() } : undefined,
+		);
 		this.remote.messages = beforeQueued(
 			this.remote.messages.filter((m) => m !== current),
 			sent,
@@ -1018,8 +1039,13 @@ export class PrimeRemoteAgent extends Agent {
 				: await primePrompt(this.agentId, sessionId, payload.outbound, images, steering ? "steer" : undefined, id);
 			// Accepted. A queued one waits in the relay's queue (bottom of the chat, "Queued") until its echo arrives;
 			// queued:false means the relay had already sent it (a repeat after a reload).
+			// A steer the agent took into its queue is "unread" until its echo arrives: it can still be taken back (pi).
 			const accepted: SendState | undefined =
-				queueing && reply.queued !== false ? { id, state: "queued", at: Date.now(), mode: "followUp" } : undefined;
+				queueing && reply.queued !== false
+					? { id, state: "queued", at: Date.now(), mode: "followUp" }
+					: steering && reply.queued !== true && this.harness === "pi"
+						? { id, state: "unread", at: Date.now() }
+						: undefined;
 			this.sendPayloads.delete(id);
 			this.newChatAttempt = 0;
 			const acceptedAt = typeof reply.acceptedAt === "string" ? Date.parse(reply.acceptedAt) : Number.NaN;
@@ -1237,10 +1263,142 @@ export class PrimeRemoteAgent extends Agent {
 
 	override abort(): void {
 		if (!this.primeSessionId) return;
-		void primeRpc(this.agentId, this.primeSessionId, { type: "abort" }).catch((err) =>
-			console.warn("[prime] abort failed", err),
+		// clearQueue: messages the agent has not read yet come back to the prompt box. A plain abort delivers them
+		// into the context on the way out (Tom, 2026-12-20: he stopped a turn to keep an unfinished message out, and it
+		// was the chat's last message).
+		void this.stopTakingUnreadBack();
+	}
+
+	/** Good news for a toast (not an error): "Taken back", "Stopped, your message is back in the prompt box". */
+	onInfo: ((message: string) => void) | undefined;
+	/** Shown to Tom's prompt box: messages taken back from the agent (sidepanel wires this to the composer). */
+	onTakenBack: ((items: { text: string; attachments: Attachment[] }[]) => void) | undefined;
+
+	/** The bubble a queued-in-the-agent text belongs to (same match as the echo: the text Tom typed starts it). */
+	private bubbleOfQueuedText(text: string): AgentMessage | undefined {
+		const fake = { role: "user", content: [{ type: "text", text }], timestamp: 0 } as AgentMessage;
+		const typed = userText(stripBrowserContext([fake])[0] ?? fake).trim();
+		const same = (m: AgentMessage): boolean => {
+			const t = userText(m).trim();
+			return t !== "" && typed.startsWith(t);
+		};
+		return (
+			this.remote.messages.find((m) => sendStateOf(m)?.state === "unread" && same(m)) ??
+			this.pendingEchoes.find(same)
 		);
 	}
+
+	private removeBubble(bubble: AgentMessage): { text: string; attachments: Attachment[] } {
+		const id = sendStateOf(bubble)?.id;
+		if (id) this.sendPayloads.delete(id);
+		this.pendingEchoes = this.pendingEchoes.filter((m) => m !== bubble);
+		this.remote.messages = this.remote.messages.filter((m) => m !== bubble);
+		return { text: userText(bubble), attachments: attachmentsOf(bubble) ?? [] };
+	}
+
+	/** Stop the turn; what the agent had not read yet goes back to the prompt box. Resolves when the stop was answered. */
+	private async stopTakingUnreadBack(): Promise<boolean> {
+		if (!this.primeSessionId) return false;
+		let data: Json;
+		try {
+			data = await primeRpc(this.agentId, this.primeSessionId, { type: "abort", clearQueue: true });
+		} catch (err) {
+			console.warn("[prime] abort failed", err);
+			return false;
+		}
+		const texts = [data.steering, data.followUp].flatMap((v) =>
+			Array.isArray(v) ? v.filter((t): t is string => typeof t === "string" && t.trim() !== "") : [],
+		);
+		const items = texts.map((text) => {
+			const bubble = this.bubbleOfQueuedText(text);
+			if (bubble) return this.removeBubble(bubble);
+			const fake = { role: "user", content: [{ type: "text", text }], timestamp: 0 } as AgentMessage;
+			return { text: userText(stripBrowserContext([fake])[0] ?? fake).trim(), attachments: [] };
+		});
+		if (items.length > 0) {
+			this.onTakenBack?.(items);
+			this.onInfo?.(
+				items.length === 1
+					? "Stopped. Your message the agent had not read yet is back in the prompt box."
+					: `Stopped. ${items.length} messages the agent had not read yet are back in the prompt box.`,
+			);
+			this.emitRemote({ type: "turn_start" });
+		}
+		return true;
+	}
+
+	/**
+	 * Take back a message sent into the running turn before the agent reads it; the turn keeps running (Tom,
+	 * 2026-12-20: "It's annoying that I have to stop the whole thread to avoid it going into the context").
+	 */
+	async takeBackUnread(id: string): Promise<void> {
+		const bubble = this.findSend(id);
+		if (!bubble || !this.primeSessionId || sendStateOf(bubble)?.state !== "unread") return;
+		let r: { retracted: boolean; lost: number };
+		try {
+			r = await primeRetract(this.agentId, this.primeSessionId, id, userText(bubble).trim());
+		} catch (err) {
+			this.onNotice?.(`Not taken back: ${describeSendError(err)}`);
+			return;
+		}
+		const current = this.findSend(id); // its echo may have replaced it meanwhile
+		if (!r.retracted) {
+			if (current) {
+				const read = withSendState(current, undefined);
+				this.remote.messages = this.remote.messages.map((m) => (m === current ? read : m));
+				this.pendingEchoes = this.pendingEchoes.map((m) => (m === current ? read : m));
+			}
+			this.onNotice?.(
+				"Too late: the agent has already read it. Take back under the message removes it (that stops the turn).",
+			);
+			this.emitRemote({ type: "turn_start" });
+			return;
+		}
+		if (current) this.onTakenBack?.([this.removeBubble(current)]);
+		if (r.lost > 0) this.onNotice?.(`${r.lost} other waiting message(s) could not be put back; send them again.`);
+		this.emitRemote({ type: "turn_start" });
+		this.onStatusChange?.(this.status);
+	}
+
+	/**
+	 * Take back the chat's last message after the agent has read it: the agent's session is rewound to just before it
+	 * (pi fork; Tom, 2026-12-20: "pi offers rewind and branching kind of things"). The message and everything after it
+	 * leave the agent's context. A running turn is stopped first.
+	 */
+	async takeBackLast(message: AgentMessage): Promise<void> {
+		if (!this.primeSessionId || this.takingBack) return;
+		this.takingBack = true;
+		try {
+			const typed = userText(message)
+				.replace(/\n\nAttached: [^\n]*$/, "")
+				.trim();
+			if (!typed) {
+				this.onNotice?.("A message with no text cannot be taken back yet.");
+				return;
+			}
+			if (this.remote.isStreaming) {
+				if (!(await this.stopTakingUnreadBack())) {
+					this.onNotice?.("Could not stop the turn; nothing was taken back.");
+					return;
+				}
+				for (let i = 0; i < 80 && this.remote.isStreaming; i++) await new Promise((r) => setTimeout(r, 250));
+			}
+			try {
+				await primeRewind(this.agentId, this.primeSessionId, typed);
+			} catch (err) {
+				const why = (err instanceof Error ? err.message : String(err)).replace(/^prime relay \S+ \S+: /, "");
+				this.onNotice?.(`Not taken back: ${why}`);
+				return;
+			}
+			const item = { text: typed, attachments: attachmentsOf(message) ?? [] };
+			await this.attach().catch((err) => console.warn("[prime] reload after take back failed", err));
+			this.onTakenBack?.([item]);
+			this.onInfo?.("Taken back: the agent no longer has that message, or anything after it.");
+		} finally {
+			this.takingBack = false;
+		}
+	}
+	private takingBack = false;
 
 	override async waitForIdle(): Promise<void> {
 		while (this.remote.isStreaming) await new Promise((r) => setTimeout(r, 250));

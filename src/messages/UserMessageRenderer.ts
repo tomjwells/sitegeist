@@ -6,6 +6,7 @@ import { drawnImages } from "../prime/image-refs.js";
 import "../prime/remote-image.js"; // <sg-remote-image>
 import { isShelved } from "../components/QueueShelf.js";
 import { SEND_ACTION_EVENT, type SendActionDetail, sendStateOf } from "../prime/send-state.js";
+import { isTakeBackTarget, onTakeBackState, takeBackState } from "../prime/take-back.js";
 
 /**
  * Custom user message component for Sitegeist with fancy pill styling.
@@ -19,9 +20,19 @@ export class SitegeistUserMessage extends LitElement {
 		return this;
 	}
 
+	private stopTakeBack: (() => void) | undefined;
+
 	override connectedCallback(): void {
 		super.connectedCallback();
 		this.style.display = "block";
+		// "Take back" is drawn under the chat's last message only; which one that is changes as the chat goes on.
+		this.stopTakeBack = onTakeBackState(() => this.requestUpdate());
+	}
+
+	override disconnectedCallback(): void {
+		this.stopTakeBack?.();
+		this.stopTakeBack = undefined;
+		super.disconnectedCallback();
 	}
 
 	/** Retry / Discard on a message the R730 has not got: the side panel routes the event to the chat's agent. */
@@ -37,7 +48,20 @@ export class SitegeistUserMessage extends LitElement {
 	 */
 	private renderSendState() {
 		const send = sendStateOf(this.message);
-		if (!send) return nothing;
+		if (!send) {
+			// Read by the agent. The chat's last message can still be taken back: the agent's session is rewound to
+			// just before it (Tom, 2026-12-20). Mid-turn that stops the turn, so the link says so.
+			if (!isTakeBackTarget(this.message)) return nothing;
+			const busy = takeBackState().streaming;
+			return html`<div class="sg-take-back-row ml-4 mt-1 text-xs text-muted-foreground" data-take-back="last">
+				<button type="button" class="sg-take-back-last opacity-70 hover:opacity-100 underline-offset-2 hover:underline" title="Removes this message and everything after it from the agent's context, and puts the text back in the prompt box${busy ? ". The running turn is stopped first" : ""}" @click=${() => this.sendAction({ id: "", action: "take-back-last" })}>${busy ? "Stop and take back" : "Take back"}</button>
+			</div>`;
+		}
+		if (send.state === "unread")
+			return html`<div class="sg-send-state ml-4 mt-1 text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1" data-send-state="unread">
+				<span>Not read yet: the agent takes it at its next step.</span>
+				<button type="button" class="sg-take-back underline hover:no-underline" title="Take it back before the agent reads it; the turn keeps running and the text returns to the prompt box" @click=${() => this.sendAction({ id: send.id, action: "take-back" })}>Take back</button>
+			</div>`;
 		if (send.state === "sending")
 			return html`<div class="sg-send-state ml-4 mt-1 text-xs text-muted-foreground" data-send-state="sending">${send.mode === "followUp" ? "Queueing…" : "Sending…"}${send.progress ? html` <span data-upload-progress>uploading ${send.progress}</span>` : nothing}</div>`;
 		if (send.state === "queued")

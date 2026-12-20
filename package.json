@@ -17,6 +17,7 @@
 		"test:drafts": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/prompt-drafts.test.ts",
 		"test:raw-files:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=180000 --test-force-exit tests/raw-files-extension.test.ts",
 		"test:selection-copy:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=180000 --test-force-exit tests/selection-copy-extension.test.ts",
+		"test:take-back:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=240000 --test-force-exit tests/take-back-extension.test.ts",
 		"test:attachments": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/prime-attachments.test.ts tests/raw-files.test.ts",
 		"test:anchors": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/anchors.test.ts",
 		"test:search": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/session-search.test.ts",
