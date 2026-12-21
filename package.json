@@ -33,6 +33,7 @@
 		"test:bridge-notice": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/bridge-notice.test.ts",
 		"test:firefox:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=240000 --test-force-exit tests/firefox-extension.test.ts",
 		"test:firefox-update:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=240000 --test-force-exit tests/firefox-update.test.ts",
+		"test:firefox-pdf-link:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=240000 --test-force-exit tests/firefox-pdf-link.test.ts",
 		"test:boot:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=150000 --test-force-exit tests/firefox-boot.test.ts",
 		"test:split:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/split-view-extension.test.ts",
 		"test:fullscreen:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/artifacts-fullscreen.test.ts",
@@ -62,6 +63,7 @@
 		"test:speak:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/speak-extension.test.ts",
 		"test:sessions-sidebar:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/sessions-sidebar-extension.test.ts",
 		"test:panel-place": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=30000 --test-force-exit tests/panel-place.test.ts",
+		"test:keep-panel": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=30000 --test-force-exit tests/keep-panel.test.ts",
 		"test:side-panel:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/side-panel-extension.test.ts",
 		"test:header-agent:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/header-agent-extension.test.ts"
 	},

@@ -59,6 +59,8 @@
 		"scripting",
 		"cookies",
 		"webNavigation",
+		"webRequest",
+		"webRequestBlocking",
 		"declarativeNetRequest",
 		"contextMenus",
 		"clipboardWrite"

@@ -1,5 +1,6 @@
 import { ANCHORS_STORAGE_KEY, AnchorsStore, chromeLocalBackend, pageKey } from "./anchors/anchors.js";
-import { hasSidePanelApi, sidebarActionApi } from "./utils/browser-compat.js";
+import { hasSidePanelApi, isFirefoxExtension, sidebarActionApi } from "./utils/browser-compat.js";
+import { wouldReplacePanel } from "./utils/keep-panel.js";
 import { openBeside } from "./utils/open-beside.js";
 import {
 	type LockedSessionsMessage,
@@ -421,4 +422,44 @@ function closeSidepanel(owner: PanelOwner, callCloseOnSidePanelAPI: boolean = tr
 			[SIDEPANEL_OPEN_KEY]: Array.from(open),
 		});
 	});
+}
+
+// ============================================================================
+// A LINK NEVER REPLACES THE PANEL (Firefox / Zen; Tom, 2026-12-20) - see utils/keep-panel.ts.
+// A top-level page load started by a sitegeist document that would land in the sidebar, or in a panel tab, is
+// cancelled and opened in a normal tab. Registered at the top level so the event page is woken for it.
+// ============================================================================
+async function openInNormalTab(url: string, fromTabId: number): Promise<void> {
+	try {
+		if (fromTabId >= 0) {
+			const from = await chrome.tabs.get(fromTabId);
+			await chrome.tabs.create({ url, windowId: from.windowId, index: from.index + 1, openerTabId: fromTabId });
+			return;
+		}
+		// The sidebar: the request does not say which window. Tom has just clicked in it, so it is the focused one.
+		const win = await chrome.windows.getLastFocused();
+		await chrome.tabs.create({ url, ...(win.id !== undefined ? { windowId: win.id } : {}) });
+	} catch (err) {
+		console.warn("[keep-panel] could not open", url, err);
+	}
+}
+
+if (isFirefoxExtension() && chrome.webRequest?.onBeforeRequest) {
+	const extensionRoot = chrome.runtime.getURL("");
+	chrome.webRequest.onBeforeRequest.addListener(
+		(details) => {
+			// originUrl is Firefox-only and not in @types/chrome.
+			const originUrl =
+				"originUrl" in details && typeof details.originUrl === "string" ? details.originUrl : undefined;
+			const load = { tabId: details.tabId, url: details.url, ...(originUrl !== undefined ? { originUrl } : {}) };
+			if (!wouldReplacePanel(load, extensionRoot, (tabId) => openSidepanels.has(tabPanelOwner(tabId)))) {
+				return undefined;
+			}
+			console.log("[keep-panel] kept the panel; opened in a tab:", details.url, "from", originUrl);
+			void openInNormalTab(details.url, details.tabId);
+			return { cancel: true };
+		},
+		{ urls: ["http://*/*", "https://*/*"], types: ["main_frame"] },
+		["blocking"],
+	);
 }
