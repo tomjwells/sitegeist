@@ -21,9 +21,9 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const dist = join(root, "dist-chrome");
 const chromePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 const CATALOG: Record<string, Record<string, unknown>> = {
-	"claude-opus-5-5": {
-		id: "claude-opus-5-5",
-		name: "Claude Opus 5.5",
+	"claude-opus-5-6": {
+		id: "claude-opus-5-6",
+		name: "Claude Opus 5.6",
 		api: "anthropic-messages",
 		provider: "anthropic",
 		baseUrl: "https://cors-proxy.tjw-private/upstream/anthropic",
@@ -222,7 +222,7 @@ test(
 				content: [{ type: "text", text: "See the figure in your artifacts panel." }],
 				api: "anthropic-messages",
 				provider: "anthropic",
-				model: "claude-opus-5-5",
+				model: "claude-opus-5-6",
 				usage,
 				stopReason: "stop",
 				timestamp: 2,
@@ -359,12 +359,12 @@ test(
 			await seedSetting(boot, "models.catalogUrl", `${base}/models`);
 			await seedSetting(boot, "sync.token", "test-token");
 			const page = boot;
-			// With the catalog in: a fresh chat shows claude-opus-5-5 itself.
+			// With the catalog in: a fresh chat shows claude-opus-5-6 itself.
 			await page.goto(`${panelUrl}?new=true`);
 			await dismissPermissionDialog(page);
 			await until(
 				() => page.evaluate(() => document.body.innerText),
-				(t) => t.includes("claude-opus-5-5") && !t.includes("claude-sonnet-4-6"),
+				(t) => t.includes("claude-opus-5-6") && !t.includes("claude-sonnet-4-6"),
 				15_000,
 				"new chat default label (catalog)",
 			);
@@ -375,7 +375,7 @@ test(
 			// Before sending: the picker shows the interactive default (opus-5-5), the footer says "new session".
 			await until(
 				() => page.evaluate(() => document.body.innerText),
-				(t) => t.includes("claude-opus-5-5"),
+				(t) => t.includes("claude-opus-5-6"),
 				15_000,
 				"opus default label",
 			);
@@ -450,7 +450,7 @@ test(
 					: c.path,
 			);
 			const iPrompt = order.findIndex((o) => o.endsWith("/prompt"));
-			const iModel = order.indexOf("rpc:set_model=claude-opus-5-5");
+			const iModel = order.indexOf("rpc:set_model=claude-opus-5-6");
 			const iThink = order.indexOf("rpc:set_thinking_level=xhigh");
 			assert.ok(iModel >= 0 && iModel < iPrompt, `set_model before prompt: ${order.join(" | ")}`);
 			assert.ok(iThink >= 0 && iThink < iPrompt, `set_thinking_level before prompt: ${order.join(" | ")}`);
@@ -462,7 +462,7 @@ test(
 					promptBody.includes("artifacts panel"),
 				"draw guidance in the browser context",
 			);
-			assert.equal(state.model, CATALOG["claude-opus-5-5"]);
+			assert.equal(state.model, CATALOG["claude-opus-5-6"]);
 			assert.equal(state.thinkingLevel, "xhigh");
 			// The model gets the screenshot scaled to fit 2000 px; the file on the R730 is the full-size original.
 			const prompt = calls.find((c) => c.path.endsWith("/prompt"))?.body;
@@ -483,7 +483,7 @@ test(
 			// After sending: the labels still say what runs, and the footer shows the session id.
 			await until(
 				() => page.evaluate(() => document.body.innerText),
-				(t) => t.includes("claude-opus-5-5") && !t.includes("claude-sonnet-5-5"),
+				(t) => t.includes("claude-opus-5-6") && !t.includes("claude-sonnet-5-5"),
 				10_000,
 				"label stays opus",
 			);
@@ -504,7 +504,7 @@ test(
 				{
 					id: oldSid,
 					title: "Why R squared",
-					model: CATALOG["claude-opus-5-5"],
+					model: CATALOG["claude-opus-5-6"],
 					thinkingLevel: "high",
 					messages: oldMessages,
 					createdAt: "2026-10-11T12:00:00.000Z",
@@ -517,7 +517,7 @@ test(
 					lastModified: "2026-10-11T12:00:00.000Z",
 					messageCount: 2,
 					usage,
-					modelId: "claude-opus-5-5",
+					modelId: "claude-opus-5-6",
 					thinkingLevel: "high",
 					preview: "Why R squared",
 				},
@@ -574,7 +574,7 @@ test(
 			await page.waitForSelector("message-editor textarea", { timeout: 30_000, state: "attached" });
 			await until(
 				() => page.evaluate(() => document.body.innerText),
-				(t) => t.includes("claude-opus-5-5"),
+				(t) => t.includes("claude-opus-5-6"),
 				15_000,
 				"coach: opus default label",
 			);
@@ -591,16 +591,16 @@ test(
 					? `rpc:${String(c.body.type)}${c.body.modelId ? `=${String(c.body.modelId)}` : ""}`
 					: c.path,
 			);
-			const iCoachModel = coachOrder.indexOf("rpc:set_model=claude-opus-5-5");
+			const iCoachModel = coachOrder.indexOf("rpc:set_model=claude-opus-5-6");
 			const iCoachPrompt = coachOrder.findIndex((o) => o.endsWith("/prompt"));
 			assert.ok(
 				iCoachModel >= 0 && iCoachModel < iCoachPrompt,
 				`coach: set_model before prompt: ${coachOrder.join(" | ")}`,
 			);
-			assert.equal(coachState.model, CATALOG["claude-opus-5-5"]);
+			assert.equal(coachState.model, CATALOG["claude-opus-5-6"]);
 			await until(
 				() => page.evaluate(() => document.body.innerText),
-				(t) => t.includes("claude-opus-5-5") && !t.includes("claude-sonnet-5-5"),
+				(t) => t.includes("claude-opus-5-6") && !t.includes("claude-sonnet-5-5"),
 				10_000,
 				"coach: label stays opus",
 			);

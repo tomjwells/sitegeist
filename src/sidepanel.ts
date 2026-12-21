@@ -413,7 +413,7 @@ const draftScope = (): DraftScope => {
 /** The window this panel is in (a panel tab can be dragged to another window). */
 const panelWindowId = (): number => panelWindow() ?? currentWindowId;
 /** New main-pi sessions from the panel run this unless Tom picks another model (matches the router's interactive default). */
-const PRIME_INTERACTIVE_DEFAULT_MODEL = "claude-opus-5-5";
+const PRIME_INTERACTIVE_DEFAULT_MODEL = "claude-opus-5-6";
 /**
  * Duo-start for a new pi chat: the entry from the pi model list when it has loaded (any agent's: the duo entries are
  * the same everywhere), else a stand-in with the same id. The relay sends set_model anthropic/duo-start; the bridge
@@ -560,7 +560,7 @@ let authLabel = "";
 
 const DEFAULT_MODELS: Record<string, string> = {
 	"amazon-bedrock": "us.anthropic.claude-opus-4-6-v1",
-	anthropic: "claude-opus-5-5",
+	anthropic: "claude-opus-5-6",
 	"azure-openai-responses": "gpt-5.2",
 	cerebras: "zai-glm-4.6",
 	"github-copilot": "gpt-4o",
@@ -1059,7 +1059,7 @@ const createAgent = async (
 		}
 	}
 	// Final fallback: the same interactive default as a new main-pi / coach chat (Tom, 2026-10-25: "why is it
-	// defaulting to sonnet?" - the Browser agent still had upstream's claude-sonnet-4-6). claude-opus-5-5 comes from
+	// defaulting to sonnet?" - the Browser agent still had upstream's claude-sonnet-4-6). claude-opus-5-6 comes from
 	// the R730 catalog (/models); before that has loaded (first run, offline) the bundled list's newest Opus is used.
 	if (!defaultModel && !initialState?.model) {
 		const anthropic = getModels("anthropic");
@@ -1074,7 +1074,7 @@ const createAgent = async (
 	if (kind !== "browser") {
 		// Brain on the R730 (a prime bridge session: main-pi or a worker sidecar), hands in this browser. The bridge reports the real
 		// model/thinking on create/hydrate; the placeholder only has to be a valid Model until then.
-		// A new session runs what the picker shows: the interactive default (claude-opus-5-5, the same default the
+		// A new session runs what the picker shows: the interactive default (claude-opus-5-6, the same default the
 		// Telegram router gives every new human chat, coach topics included) unless Tom picks another model. Without this
 		// the body's automation default (claude-sonnet-5-5, PI_AGENT_DEFAULT_MODEL) silently replaced whatever the label
 		// said: main-pi on 2026-10-10, and every coach until 2026-10-18 (Shredded Coach, three tries in four minutes).
