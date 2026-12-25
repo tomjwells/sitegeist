@@ -529,7 +529,7 @@ test(
 		]);
 		ff(["-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "libopus", oggPath]);
 		const mp4Path =
-			process.env.SITEGEIST_VIDEO_FIXTURE ?? "/home/vscode/code/video/examples/two-children/out/two-children.mp4";
+			process.env.SITEGEIST_VIDEO_FIXTURE ?? "/workspace/code/video/examples/two-children/out/two-children.mp4";
 		const mp4 = await readFile(mp4Path);
 		const webm = await readFile(webmPath);
 		const ogg = await readFile(oggPath);

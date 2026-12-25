@@ -1161,11 +1161,11 @@ const createAgent = async (
 		// telegram_attach in a browser session: the artifacts panel is the destination. Text files are
 		// decoded, binaries stay base64 (what ImageArtifact/PdfArtifact/GenericArtifact expect). The artifact is
 		// also recorded as an "artifact" message so the panel is rebuilt from history on reload.
-		const addArtifact = async (id: string, filename: string, _mime: string, dataBase64: string, caption: string) => {
+		const addArtifact = async (id: string, filename: string, mime: string, dataBase64: string, caption: string) => {
 			const panel = chatPanel.artifactsPanel;
 			if (!panel) throw new Error("artifacts panel not ready");
 			// Text by its bytes, not by a list of extensions (a .py file stayed base64; src/prime/artifact-content.ts).
-			const content = artifactContent(filename, dataBase64);
+			const content = artifactContent(filename, dataBase64, mime);
 			const command = panel.artifacts.has(filename) ? "rewrite" : "create";
 			const result = await panel.tool.execute(`prime-attach-${id}`, { command, filename, content });
 			const summary = result.content.map((c) => (c.type === "text" ? c.text : "")).join("");

@@ -23,6 +23,10 @@ window.addEventListener("message", (event) => {
 				if (scriptType === "module") {
 					continue;
 				}
+				// Data blocks (application/json, text/template, ...) are not JavaScript
+				if (scriptType && !/^(text|application)\/(x-)?(java|ecma)script$/i.test(scriptType.trim())) {
+					continue;
+				}
 
 				if (scriptContent.trim()) {
 					try {

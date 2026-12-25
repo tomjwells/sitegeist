@@ -22,6 +22,17 @@ const dist = join(root, "dist-chrome");
 const chromePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
 
 const SERVER_PY = '"""Web server for the marble run."""\nimport http.server\n';
+// One raw U+0001 in an inlined script (as in Mermaid's build): showed as base64 until 2026-12-25.
+const PAGE_HTML =
+	'<!doctype html><p id="m">not run</p><script>const sep = "\u0001"; const lib = \'<html xmlns="x"><head></head><body>\' + sep + "</body></html>"; document.getElementById("m").textContent = "drawn " + sep.length;</script>';
+const FULL_HTML =
+	'<!DOCTYPE html>\n<html lang="en"><head><title>Full</title><script type="application/json">{"a": 1}</script></head><body><p id="m"></p><script>console.log("from the page"); document.getElementById("m").textContent = document.compatMode + " " + document.documentElement.lang;</script></body></html>';
+const PAGES: Record<string, string> = {
+	"diagram.html": PAGE_HTML,
+	"full.html": FULL_HTML,
+	"broken.html": "<!doctype html><p>never shown</p><script>const = 1;</script>",
+	"throws.html": '<!doctype html><p>page shown</p><script>throw new Error("late trouble");</script>',
+};
 const IMAGES = [
 	"game-peg-slope.png",
 	"game-bridge.png",
@@ -75,7 +86,9 @@ function seeded(id: string, filenames: string[]) {
 				? makePng(320 + i * 40, 180 + i * 10).toString("base64")
 				: filename.endsWith(".py")
 					? Buffer.from(SERVER_PY).toString("base64") // saved as base64 by panels before 1.0.325
-					: "# Level notes\n\nEight levels.",
+					: filename.endsWith(".html")
+						? Buffer.from(PAGES[filename] ?? "").toString("base64")
+						: "# Level notes\n\nEight levels.",
 			timestamp: lastModified,
 		})),
 	];
@@ -328,7 +341,7 @@ test("artifact switcher in a narrow panel; tabs when they fit", { timeout: 180_0
 		await narrow.done();
 	}
 
-	const wide = await openChat(1400, [IMAGES[0] ?? "a.png", "server.py"], "wide");
+	const wide = await openChat(1400, ["server.py", "diagram.html"], "wide");
 	try {
 		const b = await until(
 			() => bar(wide.page),
@@ -353,7 +366,54 @@ test("artifact switcher in a narrow panel; tabs when they fit", { timeout: 180_0
 		);
 		assert.ok(!text.includes("IiIi"), "no base64 on screen");
 		await wide.page.screenshot({ path: join(root, "tests/.out/artifacts-server-py.png") });
+		// An HTML page saved as base64 is drawn, its script included (Tom, 2026-12-25).
+		await wide.page.click('artifacts-panel button[data-filename="diagram.html"]');
+		await until(
+			async () => {
+				const texts = await Promise.all(
+					wide.page.frames().map((f) => f.evaluate(() => document.body?.innerText ?? "").catch(() => "")),
+				);
+				return texts.join("\n");
+			},
+			(t) => t.includes("drawn 1"),
+			15_000,
+			"diagram.html drawn",
+		);
+		await wide.page.screenshot({ path: join(root, "tests/.out/artifacts-html-control-char.png") });
 	} finally {
 		await wide.done();
+	}
+});
+
+// Tom, 2026-12-25: a page with a library inlined stayed blank, and nothing said why.
+test("HTML artifacts: full pages, and pages that fail say so", { timeout: 120_000 }, async () => {
+	const { page, done } = await openChat(1400, ["full.html", "broken.html", "throws.html"], "pages");
+	const show = (name: string) => page.click(`artifacts-panel [data-filename="${name}"]`);
+	const shown = () =>
+		page.evaluate(() => {
+			const el = [...document.querySelectorAll("html-artifact")].find((a) => a.getClientRects().length > 0);
+			const logs = el && "getLogs" in el && typeof el.getLogs === "function" ? String(el.getLogs()) : "";
+			return { banner: el?.querySelector(".sg-html-load-error")?.textContent?.trim() ?? "", logs };
+		});
+	const frames = async () =>
+		(
+			await Promise.all(page.frames().map((f) => f.evaluate(() => document.body?.innerText ?? "").catch(() => "")))
+		).join("\n");
+	try {
+		await show("full.html");
+		await until(frames, (t) => t.includes("CSS1Compat en"), 15_000, "standards mode, lang kept");
+		const full = await until(shown, (s) => s.logs.includes("from the page"), 5_000, "console captured");
+		assert.equal(full.banner, "");
+		await show("broken.html");
+		const broken = await until(shown, (s) => s.banner !== "", 15_000, "banner on a page that cannot load");
+		assert.match(broken.banner, /could not be shown.*syntax error/is);
+		assert.match(broken.logs, /\[error\] JavaScript syntax error/);
+		await page.screenshot({ path: join(root, "tests/.out/artifacts-html-broken.png") });
+		await show("throws.html");
+		const throws = await until(shown, (s) => s.logs.includes("late trouble"), 15_000, "script error in the log");
+		assert.equal(throws.banner, "", "the page loaded: no banner");
+		assert.ok((await frames()).includes("page shown"));
+	} finally {
+		await done();
 	}
 });

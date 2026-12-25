@@ -412,6 +412,91 @@ const piWebUiPatches = [
 		],
 	},
 	{
+		// HTML artifacts (Tom, 2026-12-25): the runtime goes after the doctype, never at the first text that looks like a
+		// tag (src/components/html-document.ts); and a page the sandbox refuses is reported. Upstream dropped its
+		// sandbox-error listener before the page was even sent, so such a page was silently blank.
+		file: /@mariozechner[\\/]pi-web-ui[\\/]dist[\\/]components[\\/]SandboxedIframe\.js$/,
+		imports: [srcImport("withRuntime as __sgWithRuntime", "src/components/html-document.ts")],
+		replacements: [
+			{
+				find: /const headMatch = userCode\.match[\s\S]*?return runtime \+ userCode;/,
+				replace: "return __sgWithRuntime(userCode, runtime);",
+			},
+			{
+				find: `        this.iframe?.remove();
+    }
+    /**
+     * Load HTML content into sandbox and keep it displayed`,
+				replace: `        this.iframe?.remove();
+        this.__sgDropErrorListener?.();
+    }
+    /**
+     * Load HTML content into sandbox and keep it displayed`,
+			},
+			{
+				find: `        // Listen for sandbox-ready and sandbox-error messages directly
+        const readyHandler = (e) => {
+            if (e.data.type === "sandbox-ready" && e.source === this.iframe?.contentWindow) {
+                window.removeEventListener("message", readyHandler);
+                window.removeEventListener("message", errorHandler);
+`,
+				replace: `        // The error listener lives as long as this iframe: the error comes after sandbox-ready.
+        this.__sgDropErrorListener?.();
+        this.__sgDropErrorListener = () => window.removeEventListener("message", errorHandler);
+        const readyHandler = (e) => {
+            if (e.data.type === "sandbox-ready" && e.source === this.iframe?.contentWindow) {
+                window.removeEventListener("message", readyHandler);
+`,
+			},
+			{
+				find: `                window.removeEventListener("message", errorHandler);
+                // The sandbox.js already sent us the error via postMessage.`,
+				replace: "                // The sandbox.js already sent us the error via postMessage.",
+			},
+			{
+				find: `                    type: "execution-error",
+                    error: { message: e.data.error, stack: e.data.stack },`,
+				replace: `                    type: "execution-error",
+                    loadFailed: true,
+                    error: { message: e.data.error, stack: e.data.stack },`,
+			},
+		],
+	},
+	{
+		// HtmlArtifact: errors reach the console strip under the page; a page that did not load at all says so above it.
+		file: /@mariozechner[\\/]pi-web-ui[\\/]dist[\\/]tools[\\/]artifacts[\\/]HtmlArtifact\.js$/,
+		imports: [srcImport("withCompleteCall as __sgWithCompleteCall", "src/components/html-document.ts")],
+		replacements: [
+			{
+				find: /let modifiedHtml = html;[\s\S]*?\n {8}\/\/ Load content/,
+				replace: "const modifiedHtml = __sgWithCompleteCall(html);\n        // Load content",
+			},
+			{
+				find: "        const sandboxId = `artifact-${this.filename}`;\n        // Create consumer for console messages\n",
+				replace:
+					"        const sandboxId = `artifact-${this.filename}`;\n        if (this.__sgLoadError) {\n            this.__sgLoadError = undefined;\n            this.requestUpdate();\n        }\n        // Create consumer for console messages\n",
+			},
+			{
+				find: `            handleMessage: async (message) => {
+`,
+				replace: `            handleMessage: async (message) => {
+                if (message.type === "execution-error") {
+                    const text = String(message.error?.message ?? "Unknown error");
+                    if (message.loadFailed)
+                        this.__sgLoadError = text;
+                    this.logs = [...this.logs, { type: "error", text }];
+                    this.requestUpdate();
+                }
+`,
+			},
+			{
+				find: '\t\t\t\t\t\t<sandbox-iframe class="flex-1"',
+				replace:
+					'\t\t\t\t\t\t${this.__sgLoadError ? html `<div class="sg-html-load-error p-3 text-sm border-b border-destructive/40 bg-destructive/10 text-destructive" role="alert"><b>This page could not be shown.</b> <span class="break-words">${this.__sgLoadError}</span></div>` : ""}\n\t\t\t\t\t\t<sandbox-iframe class="flex-1"',
+			},
+		],
+	},
+	{
 		// ImageArtifact: the image fits inside the panel, as upstream's max-w-full max-h-full object-contain intends.
 		// The flex row's min-height: auto let an image taller than the panel push past it (cut off, scrolling); with
 		// maximize, landscape images hit that too.

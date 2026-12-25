@@ -218,7 +218,7 @@ test(
 					action: "create",
 					filename: "page.html",
 					content:
-						"<!doctype html><div id=o>no</div><script>document.getElementById('o').textContent = 'script ran: ' + 6 * 7</script>",
+						"<!doctype html><div id=o>no</div><script>const lib = '<html><head></head><body></body></html>', sep = '\u0001'; document.getElementById('o').textContent = 'script ran: ' + 6 * 7</script>",
 					timestamp: now,
 				},
 			];
