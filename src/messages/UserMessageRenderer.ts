@@ -25,7 +25,7 @@ export class SitegeistUserMessage extends LitElement {
 	override connectedCallback(): void {
 		super.connectedCallback();
 		this.style.display = "block";
-		// "Take back" is drawn under the chat's last message only; which one that is changes as the chat goes on.
+		// "Rewind" is drawn under the chat's last message only; which one that is changes as the chat goes on.
 		this.stopTakeBack = onTakeBackState(() => this.requestUpdate());
 	}
 
@@ -49,12 +49,12 @@ export class SitegeistUserMessage extends LitElement {
 	private renderSendState() {
 		const send = sendStateOf(this.message);
 		if (!send) {
-			// Read by the agent. The chat's last message can still be taken back: the agent's session is rewound to
-			// just before it (Tom, 2026-12-20). Mid-turn that stops the turn, so the link says so.
+			// Read by the agent: the session can be rewound to just before the chat's last message. "Take back" is only
+			// for a message the agent has not read (Tom, 2026-12-25: 'I would call something like that just "rewind"').
 			if (!isTakeBackTarget(this.message)) return nothing;
 			const busy = takeBackState().streaming;
 			return html`<div class="sg-take-back-row ml-4 mt-1 text-xs text-muted-foreground" data-take-back="last">
-				<button type="button" class="sg-take-back-last opacity-70 hover:opacity-100 underline-offset-2 hover:underline" title="Removes this message and everything after it from the agent's context, and puts the text back in the prompt box${busy ? ". The running turn is stopped first" : ""}" @click=${() => this.sendAction({ id: "", action: "take-back-last" })}>${busy ? "Stop and take back" : "Take back"}</button>
+				<button type="button" class="sg-take-back-last opacity-70 hover:opacity-100 underline-offset-2 hover:underline" title="${busy ? "Stops the running turn, then removes" : "Removes"} this message and everything after it from the chat, and puts the text back in the prompt box. Files the agent already changed stay changed." @click=${() => this.sendAction({ id: "", action: "take-back-last" })}>Rewind</button>
 			</div>`;
 		}
 		if (send.state === "unread")

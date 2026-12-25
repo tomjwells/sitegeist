@@ -5,8 +5,8 @@
  *  1. a message sent mid-turn is "not read yet" with Take back: the agent's queue loses it, the turn keeps running, the
  *     text is back in the prompt box;
  *  2. Stop hands unread messages back (abort with clearQueue) and they return to the prompt box, not the chat;
- *  3. the chat's last message, already read: Take back rewinds the agent to just before it;
- *  4. the same mid-turn says "Stop and take back" and stops first.
+ *  3. the chat's last message, already read: Rewind takes the agent to just before it;
+ *  4. the same mid-turn says "Rewind" too, and stops first.
  */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -150,7 +150,7 @@ test("take back: unread mid-turn, on Stop, and the last read message (rewind)", 
 			() => view(page),
 			(x) => x.bubbles.join("|") === "Help me read this article. [read]",
 			15_000,
-			"last message offers take back",
+			"last message offers rewind",
 		);
 
 		// 1. Mid-turn: the message waits unread in the agent; Take back removes it and the turn keeps running.
@@ -195,7 +195,7 @@ test("take back: unread mid-turn, on Stop, and the last read message (rewind)", 
 			15_000,
 			"read: now the last message",
 		);
-		assert.equal(await page.textContent("[data-take-back] button"), "Stop and take back");
+		assert.equal(await page.textContent("[data-take-back] button"), "Rewind");
 
 		// 2. Stop with an unread message: it comes back to the prompt box and never enters the chat.
 		await send("Second half thought");
@@ -214,9 +214,9 @@ test("take back: unread mid-turn, on Stop, and the last read message (rewind)", 
 		assert.deepEqual(userBubbles(v), ["What confuses me is the engine [read]"], JSON.stringify(v.bubbles));
 		await page.fill("message-editor textarea", "");
 
-		// 3. The last message, read, chat idle: Take back rewinds the agent to before it.
+		// 3. The last message, read, chat idle: Rewind takes the agent to before it.
 		await page.screenshot({ path: join(root, "tests/.out/take-back-read.png") });
-		assert.equal(await page.textContent("[data-take-back] button"), "Take back");
+		assert.equal(await page.textContent("[data-take-back] button"), "Rewind");
 		assert.equal(await page.locator("[data-take-back]").count(), 1, "only the last message offers it");
 		await page.click("[data-take-back] button");
 		await until(
@@ -235,7 +235,7 @@ test("take back: unread mid-turn, on Stop, and the last read message (rewind)", 
 		);
 		await page.fill("message-editor textarea", "");
 
-		// 4. Mid-turn and already read: "Stop and take back" stops, then rewinds.
+		// 4. Mid-turn and already read: "Rewind" stops the turn first, then rewinds.
 		relay.holdSteers = false;
 		await send("Do the thing");
 		await until(
@@ -246,10 +246,10 @@ test("take back: unread mid-turn, on Stop, and the last read message (rewind)", 
 		);
 		relay.startTurn();
 		await until(
-			() => page.textContent("[data-take-back] button"),
-			(t) => t === "Stop and take back",
+			() => page.getAttribute("[data-take-back] button", "title"),
+			(t) => t?.startsWith("Stops the running turn") === true,
 			15_000,
-			"mid-turn label",
+			"mid-turn tooltip",
 		);
 		const aborts = relay.rpcCalls.filter((c) => c.type === "abort").length;
 		await page.click("[data-take-back] button");

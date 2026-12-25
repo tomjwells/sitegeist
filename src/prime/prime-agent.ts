@@ -441,7 +441,7 @@ export class PrimeRemoteAgent extends Agent {
 		}
 	}
 
-	/** Which message "Take back" applies to after it was read: the last user message the agent has. */
+	/** Which message "Rewind" applies to: the last user message the agent has. */
 	private publishTakeBack(): void {
 		let last: AgentMessage | undefined;
 		for (let i = this.remote.messages.length - 1; i >= 0 && !last; i--) {
@@ -1545,7 +1545,7 @@ export class PrimeRemoteAgent extends Agent {
 				this.pendingEchoes = this.pendingEchoes.map((m) => (m === current ? read : m));
 			}
 			this.onNotice?.(
-				"Too late: the agent has already read it. Take back under the message removes it (that stops the turn).",
+				"Too late: the agent has already read it. Rewind under the message removes it and everything after it (that stops the turn).",
 			);
 			this.emitRemote({ type: "turn_start" });
 			return;
@@ -1557,7 +1557,7 @@ export class PrimeRemoteAgent extends Agent {
 	}
 
 	/**
-	 * Take back the chat's last message after the agent has read it: the agent's session is rewound to just before it
+	 * Rewind: remove the chat's last message after the agent has read it: the agent's session is rewound to just before it
 	 * (pi fork; Tom, 2026-12-20: "pi offers rewind and branching kind of things"). The message and everything after it
 	 * leave the agent's context. A running turn is stopped first.
 	 */
@@ -1569,12 +1569,12 @@ export class PrimeRemoteAgent extends Agent {
 				.replace(/\n\nAttached: [^\n]*$/, "")
 				.trim();
 			if (!typed) {
-				this.onNotice?.("A message with no text cannot be taken back yet.");
+				this.onNotice?.("Cannot rewind to a message with no text yet.");
 				return;
 			}
 			if (this.remote.isStreaming) {
 				if (!(await this.stopTakingUnreadBack())) {
-					this.onNotice?.("Could not stop the turn; nothing was taken back.");
+					this.onNotice?.("Could not stop the turn; nothing was rewound.");
 					return;
 				}
 				for (let i = 0; i < 80 && this.remote.isStreaming; i++) await new Promise((r) => setTimeout(r, 250));
@@ -1583,13 +1583,13 @@ export class PrimeRemoteAgent extends Agent {
 				await primeRewind(this.agentId, this.primeSessionId, typed);
 			} catch (err) {
 				const why = (err instanceof Error ? err.message : String(err)).replace(/^prime relay \S+ \S+: /, "");
-				this.onNotice?.(`Not taken back: ${why}`);
+				this.onNotice?.(`Not rewound: ${why}`);
 				return;
 			}
 			const item = { text: typed, attachments: attachmentsOf(message) ?? [] };
 			await this.attach().catch((err) => console.warn("[prime] reload after take back failed", err));
 			this.onTakenBack?.([item]);
-			this.onInfo?.("Taken back: the agent no longer has that message, or anything after it.");
+			this.onInfo?.("Rewound: the agent no longer has that message, or anything after it.");
 		} finally {
 			this.takingBack = false;
 		}
