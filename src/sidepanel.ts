@@ -56,6 +56,16 @@ import { registerUserMessageRenderer } from "./messages/UserMessageRenderer.js";
 import { registerWelcomeRenderer } from "./messages/WelcomeMessage.js";
 import { registerModels } from "./models-registry.js";
 import { isOAuthCredentials, resolveApiKey } from "./oauth/index.js";
+import {
+	AGENT_LIST_FRESH_MS,
+	AGENT_LIST_SETTING,
+	agentListRetryMs,
+	agentMenuOptions,
+	agentNameFor,
+	newChatHarnessFor,
+	type PrimeAgentInfo,
+	parseAgentList,
+} from "./prime/agent-list.js";
 import { artifactContent } from "./prime/artifact-content.js";
 import { onChatListSynced, requestChatListSync, syncChatList } from "./prime/chat-list-sync.js";
 import { DUO_PROVIDER, DUO_START_MODEL_ID, harnessFromSessionId, type PrimeHarness } from "./prime/constants.js";
@@ -310,15 +320,10 @@ let chatPanel: ChatPanel;
  * agent please", after asking a Browser agent chat to build something it had no access to).
  */
 type AgentKind = string;
-let agentOptions: { value: string; label: string }[] = [{ value: MAIN_AGENT_ID, label: "main-pi" }];
-/** Agents the relay can start pi chats for (relay 2026-11-15.4+ lists each agent's harnesses; loaded before any chat). */
-const agentsWithPi = new Set<string>();
-/**
- * New chats run on the pi harness, so they can use duo (Tom, 2026-11-15: "yes I'm fine with that"), for every agent
- * the relay offers pi for; an older relay (no harness list) or an agent without pi gets a prime chat. Old chats keep
- * their harness (the id says it); there is no switch for a new prime chat.
- */
-const newChatHarness = (agentId: string): PrimeHarness => (agentsWithPi.has(agentId) ? "pi" : "prime");
+/** The agents the relay offers: the last list that arrived, from the settings store until this panel has its own. */
+let agentList: PrimeAgentInfo[] = [{ id: MAIN_AGENT_ID, label: "main-pi", ok: true, harnesses: ["pi"] }];
+/** New chats run on the pi harness, so they can use duo. Old chats keep their harness (the id says it). */
+const newChatHarness = (agentId: string): PrimeHarness => newChatHarnessFor(agentList, agentId);
 let agentKind: AgentKind = MAIN_AGENT_ID;
 /**
  * A new chat has no agent until Tom picks one (Tom, 2026-11-08: "when you create a new chat, you're forced to pick
@@ -327,12 +332,12 @@ let agentKind: AgentKind = MAIN_AGENT_ID;
  * as picked.
  */
 let agentChosen = false;
-const agentLabelFor = (id: string): string => agentOptions.find((o) => o.value === id)?.label ?? id;
+const agentLabelFor = (id: string): string => agentNameFor(agentList, id);
 
 /** Short name for the header badge: "Browser agent", "main-pi", "Sed Coach", … */
 function headerAgentName(a: Agent | PrimeRemoteAgent): string {
 	if (!isPrimeAgent(a)) return "Browser agent (retired)";
-	const label = agentLabelFor(a.agentId).replace(/\s*\(prime-agent\)$/, "");
+	const label = agentLabelFor(a.agentId);
 	return a.agentId === MAIN_AGENT_ID && (label === "prime-agent" || label === MAIN_AGENT_ID) ? "main-pi" : label;
 }
 
@@ -354,21 +359,41 @@ function headerAgentBadge(a: Agent | PrimeRemoteAgent): TemplateResult {
 		>${icon(prime ? Server : Globe, "sm")}<span class="truncate">${name}</span></span
 	>`;
 }
-/** Refresh the agent dropdown from the relay (main-pi + worker prime sidecars); keeps the static pair on failure. */
-const refreshAgentOptions = async (): Promise<void> => {
+let agentListFetchedAt = 0;
+let agentListFailures = 0;
+let agentListRetry: ReturnType<typeof setTimeout> | undefined;
+/** The list the last panel stored; false when there is none. */
+async function loadStoredAgentList(): Promise<boolean> {
+	const stored = parseAgentList(await storage.settings.get<unknown>(AGENT_LIST_SETTING));
+	if (stored.length === 0) return false;
+	agentList = stored;
+	return true;
+}
+/** Fetch the agent list (names, liveness, harnesses) and keep it; after a failure try again by itself. */
+async function refreshAgentList(): Promise<void> {
+	clearTimeout(agentListRetry);
 	try {
 		const list = await primeAgents();
-		if (list.length === 0) return;
-		agentsWithPi.clear();
-		for (const a of list) if (a.harnesses?.includes("pi")) agentsWithPi.add(a.id);
-		agentOptions = list.map((a) => {
-			const label = a.label.replace(/\s*\(prime-agent\)$/, ""); // "main-pi (prime-agent)" -> "main-pi", as on the badge
-			return { value: a.id, label: a.ok ? label : `${label} (offline)` };
-		});
+		if (list.length === 0) throw new Error("the relay sent no agents");
+		const changed = JSON.stringify(list) !== JSON.stringify(agentList);
+		agentList = list;
+		agentListFetchedAt = Date.now();
+		agentListFailures = 0;
+		if (!changed) return;
+		await storage.settings.set(AGENT_LIST_SETTING, list);
+		if (chatPanel) renderApp();
 	} catch (err) {
-		console.warn("[prime] agent list unavailable", err);
+		agentListFailures++;
+		const waitMs = agentListRetryMs(agentListFailures);
+		console.warn(`[prime] agent list unavailable, next try in ${waitMs / 1000} s`, err);
+		clearTimeout(agentListRetry);
+		agentListRetry = setTimeout(() => void refreshAgentList(), waitMs);
 	}
-};
+}
+/** The panel is in front: fetch the list again when it is old (a renamed agent, one that came back). */
+function refreshOldAgentList(): void {
+	if (agentListFetchedAt > 0 && Date.now() - agentListFetchedAt > AGENT_LIST_FRESH_MS) void refreshAgentList();
+}
 const isPrimeAgent = (a: Agent | undefined): a is PrimeRemoteAgent => a instanceof PrimeRemoteAgent;
 
 /** The composer's model button (pi-web-ui MessageEditor renders into light DOM): the anchor for the model menu. */
@@ -421,10 +446,8 @@ const PRIME_INTERACTIVE_DEFAULT_MODEL = "claude-opus-5-6";
  * selects duo and marks the first message for planning mode, so the chat then reads "duo".
  */
 function duoStartModel(): Model<any> {
-	for (const o of agentOptions) {
-		const found = cachedModels(`${o.value}:pi`)?.find(
-			(m) => m.provider === DUO_PROVIDER && m.id === DUO_START_MODEL_ID,
-		);
+	for (const a of agentList) {
+		const found = cachedModels(`${a.id}:pi`)?.find((m) => m.provider === DUO_PROVIDER && m.id === DUO_START_MODEL_ID);
 		if (found) return found;
 	}
 	return {
@@ -1721,7 +1744,7 @@ const renderApp = () => {
 									{
 										value: agentChosen ? agentKind : "",
 										placeholder: "Pick an agent",
-										options: agentOptions,
+										options: agentMenuOptions(agentList),
 										onChange: (value: string) => void switchAgentKind(value),
 										size: "sm",
 										variant: "outline",
@@ -1973,10 +1996,14 @@ onChatListSynced((result) => {
 // Back in front of this panel after time elsewhere (perhaps in another browser): fetch what changed. And once a
 // minute while the panel is in front, so a chat Tom is working in on another machine is up to date here.
 document.addEventListener("visibilitychange", () => {
-	if (document.visibilityState === "visible") requestChatListSync(60_000);
+	if (document.visibilityState !== "visible") return;
+	requestChatListSync(60_000);
+	refreshOldAgentList();
 });
 setInterval(() => {
-	if (document.visibilityState === "visible") requestChatListSync(60_000);
+	if (document.visibilityState !== "visible") return;
+	requestChatListSync(60_000);
+	refreshOldAgentList();
 }, 60_000);
 
 // ============================================================================
@@ -2260,8 +2287,10 @@ async function initApp() {
 	toolCallsCollapsed = (await storage.settings.get<boolean>(TOOL_CALLS_COLLAPSED_SETTING)) === true;
 	globalThis.__sgToolCallsCollapsed = toolCallsCollapsed;
 
-	// Agent dropdown: main-pi + worker prime sidecars the relay knows about
-	await refreshAgentOptions();
+	// The agents' names and harnesses, needed before a chat is made: the stored list at once and the relay's answer when
+	// it is in; only a panel that has never had a list waits for the relay.
+	if (await loadStoredAgentList()) void refreshAgentList();
+	else await refreshAgentList();
 
 	// Create ChatPanel
 	chatPanel = new ChatPanel();

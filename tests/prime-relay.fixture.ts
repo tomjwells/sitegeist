@@ -137,6 +137,8 @@ export async function startStandInRelay(
 		earlier?: unknown[];
 		/** Files the R730 kept for this chat; each one is handed out after delayMs (a slow line). */
 		artifacts?: Array<{ filename: string; mime: string; body: Buffer; delayMs: number }>;
+		/** The answer to GET /agents, asked per request; undefined = the relay fails (502). Default: main-pi only. */
+		agents?: () => unknown[] | undefined;
 	} = {},
 ): Promise<StandInRelay> {
 	const rpcCalls: Array<Record<string, unknown>> = [];
@@ -341,7 +343,9 @@ export async function startStandInRelay(
 			const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 			res.end(JSON.stringify(chatsSync(isRecord(parsed) ? parsed : {})));
 		} else if (url === "/sitegeist/agents") {
-			res.end(JSON.stringify({ agents: [{ id: "prime", label: "main-pi (prime-agent)", ok: true }] }));
+			const agents = opts.agents ? opts.agents() : [{ id: "prime", label: "main-pi (prime-agent)", ok: true }];
+			if (!agents) res.statusCode = 502;
+			res.end(JSON.stringify(agents ? { agents } : { error: "stand-in: agent list down" }));
 		} else if (url.split("?")[0] === `${prime}/models` && req.method === "GET") {
 			// The agent's model menu (the relay serves the Telegram router's /models list); needs no session.
 			modelListRequests++;

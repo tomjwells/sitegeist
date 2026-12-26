@@ -5,6 +5,7 @@
  */
 import { getSitegeistStorage } from "../storage/app-storage.js";
 import { DEFAULT_SYNC_URL, proxyToken, SYNC_URL_SETTING } from "../sync.js";
+import { type PrimeAgentInfo, parseAgentList } from "./agent-list.js";
 import { type RemoteChat, remoteChatOf } from "./chat-list.js";
 import { type RemoteText, remoteTextOf } from "./chat-text.js";
 import type { PrimeHarness } from "./constants.js";
@@ -21,14 +22,6 @@ export async function primeBaseUrl(agentId: string): Promise<string> {
 	return `${sync.replace(/\/$/, "")}/agents/${encodeURIComponent(agentId)}`;
 }
 
-export interface PrimeAgentInfo {
-	id: string;
-	label: string;
-	ok: boolean;
-	/** The harnesses the relay can start chats on for this agent (relay 2026-11-15.4+; absent: prime only). */
-	harnesses?: string[];
-}
-
 /** Agents the relay can drive (main-pi + worker prime sidecars), with a liveness flag each. */
 export async function primeAgents(): Promise<PrimeAgentInfo[]> {
 	const sync = ((await getSitegeistStorage().settings.get<string>(SYNC_URL_SETTING)) ?? DEFAULT_SYNC_URL).trim();
@@ -39,14 +32,7 @@ export async function primeAgents(): Promise<PrimeAgentInfo[]> {
 	});
 	if (!res.ok) throw new Error(`prime relay GET /agents -> ${res.status}`);
 	const body: unknown = await res.json();
-	const list = isJson(body) && Array.isArray(body.agents) ? body.agents : [];
-	return list.flatMap((a): PrimeAgentInfo[] => {
-		if (!isJson(a) || typeof a.id !== "string" || typeof a.label !== "string" || typeof a.ok !== "boolean") return [];
-		const harnesses = Array.isArray(a.harnesses)
-			? a.harnesses.filter((h): h is string => typeof h === "string")
-			: undefined;
-		return [{ id: a.id, label: a.label, ok: a.ok, ...(harnesses ? { harnesses } : {}) }];
-	});
+	return parseAgentList(isJson(body) ? body.agents : undefined);
 }
 
 async function request(
