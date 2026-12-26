@@ -67,6 +67,7 @@
 		"test:panel-place": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=30000 --test-force-exit tests/panel-place.test.ts",
 		"test:keep-panel": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=30000 --test-force-exit tests/keep-panel.test.ts",
 		"test:side-panel:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/side-panel-extension.test.ts",
+		"test:firefox-vscode-paste:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=240000 --test-force-exit tests/firefox-vscode-paste.test.ts",
 		"test:agent-list": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test tests/agent-list.test.ts",
 		"test:agent-names:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/agent-names-extension.test.ts",
 		"test:header-agent:extension": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test --test-timeout=120000 --test-force-exit tests/header-agent-extension.test.ts"

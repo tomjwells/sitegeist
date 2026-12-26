@@ -75,6 +75,17 @@
 		"http://localhost/*",
 		"http://127.0.0.1/*"
 	],
+	"content_scripts": [
+		{
+			"matches": [
+				"https://vscode.tjw-private/*"
+			],
+			"js": [
+				"vscode-paste.js"
+			],
+			"run_at": "document_start"
+		}
+	],
 	"declarative_net_request": {
 		"rule_resources": [
 			{

@@ -29,6 +29,8 @@ const entryPoints = {
 	background: join(packageRoot, "src/background.ts"),
 	// injected into a tab only when the userScripts queue does not answer (src/page-interpreter.ts)
 	"page-interpreter": join(packageRoot, "src/page-interpreter.ts"),
+	// content script on vscode.tjw-private only (static/manifest.firefox.json; Chrome shows no Paste button)
+	"vscode-paste": join(packageRoot, "src/vscode-paste.ts"),
 };
 
 // Swap pi-ai's static model registry for src/models-registry.ts (same API, mutable) so a fresh model

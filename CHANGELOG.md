@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **Zen: Ctrl+Shift+V in the terminal of vscode.tjw-private pastes at once, without the "Paste" button** (1.0.337, 2026-12-26; Tom via Mastery Coach b76d50df: "I have to do some dance of trying to hit this momentary menu that shows up when I paste").
+  - Cause: VS Code reads the clipboard from page code for this key, and Firefox asks with a button every time; xterm.js takes the key too when the program uses the extended keyboard protocol (pi).
+  - `src/vscode-paste.ts`, a content script for that one site (Firefox build only), keeps the key from the page so the browser does its own paste. It does not read the clipboard and needs no new permission. Paste from VS Code's right-click menu still shows the button.
+  - Test: `test:firefox-vscode-paste:extension` (real Zen, the real VS Code server; without the script nothing is pasted).
 - **The badge has the agent's name, not its id** (2026-12-26; Tom: "Mastery coach is on old name in sitegeist": the badge read "quantcoach").
   - Cause: the names came from one request to the relay when the panel opened. When it failed, the badge showed the id until the panel was opened again (and a new chat was made on the prime harness, which no agent has any more).
   - Now the last list is stored and used at once at the next open; a failed request is tried again after 5 s, 15 s, then every minute; a panel in front fetches it again after 5 minutes (`src/prime/agent-list.ts`). The badge never carries "(offline)"; the pick-an-agent menu still does. An agent no list has named gets a pi chat.
