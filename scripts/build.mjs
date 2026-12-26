@@ -468,6 +468,13 @@ const piWebUiPatches = [
 		imports: [srcImport("withCompleteCall as __sgWithCompleteCall", "src/components/html-document.ts")],
 		replacements: [
 			{
+				// Upstream highlights the source on every render, also while the preview is shown: a 3.5 MB page froze the
+				// panel for 4 s each time (2026-12-26). Only in the code view, and plain text above 300,000 characters.
+				find: '${unsafeHTML(hljs.highlight(this._content, { language: "html" }).value)}',
+				replace:
+					'${this.viewMode !== "code" ? "" : this._content.length > 300000 ? this._content : unsafeHTML(hljs.highlight(this._content, { language: "html" }).value)}',
+			},
+			{
 				find: /let modifiedHtml = html;[\s\S]*?\n {8}\/\/ Load content/,
 				replace: "const modifiedHtml = __sgWithCompleteCall(html);\n        // Load content",
 			},
@@ -518,8 +525,14 @@ const piWebUiPatches = [
 				"artifactsLayout as __sgArtifactsLayout, setArtifactsMaximized as __sgSetArtifactsMaximized, watchArtifactsMaximized as __sgWatchArtifactsMaximized",
 				"src/components/artifacts-maximize.ts",
 			),
+			srcImport("artifactsQuiet as __sgArtifactsQuiet", "src/components/artifacts-quiet.ts"),
 		],
 		replacements: [
+			{
+				// files restored from the R730 do not reopen a panel Tom closed
+				find: "if (this.hasArtifacts && created) {",
+				replace: "if (this.hasArtifacts && created && !__sgArtifactsQuiet()) {",
+			},
 			{
 				find: "    constructor() {\n        super(...arguments);\n        this.hasArtifacts = false;",
 				replace:

@@ -32,6 +32,7 @@ import { type AnchorBinding, AnchorsStore, chromeLocalBackend, pageKey } from ".
 import { removeBootScreen, showBootError } from "./boot/boot-error.js";
 import { isArtifactsViewer } from "./components/artifacts-fullscreen.js";
 import { artifactsMaximizeActive, escapeRestoresChat, setArtifactsMaximized } from "./components/artifacts-maximize.js";
+import { addQuietly } from "./components/artifacts-quiet.js";
 import { artifactsViewerToken, startArtifactsViewer } from "./components/artifacts-viewer.js";
 import { setFooterSession } from "./components/footer-info.js";
 import { SESSIONS_SIDEBAR_OPEN_SETTING, type SessionsSidebar } from "./components/SessionsSidebar.js";
@@ -1161,13 +1162,21 @@ const createAgent = async (
 		// telegram_attach in a browser session: the artifacts panel is the destination. Text files are
 		// decoded, binaries stay base64 (what ImageArtifact/PdfArtifact/GenericArtifact expect). The artifact is
 		// also recorded as an "artifact" message so the panel is rebuilt from history on reload.
-		const addArtifact = async (id: string, filename: string, mime: string, dataBase64: string, caption: string) => {
+		const addArtifact = async (
+			id: string,
+			filename: string,
+			mime: string,
+			dataBase64: string,
+			caption: string,
+			quiet = false,
+		) => {
 			const panel = chatPanel.artifactsPanel;
 			if (!panel) throw new Error("artifacts panel not ready");
 			// Text by its bytes, not by a list of extensions (a .py file stayed base64; src/prime/artifact-content.ts).
 			const content = artifactContent(filename, dataBase64, mime);
 			const command = panel.artifacts.has(filename) ? "rewrite" : "create";
-			const result = await panel.tool.execute(`prime-attach-${id}`, { command, filename, content });
+			const add = () => panel.tool.execute(`prime-attach-${id}`, { command, filename, content });
+			const result = await (quiet ? addQuietly(add) : add());
 			const summary = result.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 			if (/^Error/.test(summary)) throw new Error(summary);
 			prime.appendMessage({
@@ -1216,6 +1225,7 @@ const createAgent = async (
 						a.mime,
 						await primeFetchArtifact(prime.agentId, sessionId, a.id),
 						a.caption,
+						true, // a file fetched back must not open the panel over the chat, or undo the close X
 					);
 					restored++;
 				} catch (err) {

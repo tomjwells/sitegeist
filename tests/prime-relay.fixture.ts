@@ -135,6 +135,8 @@ export async function startStandInRelay(
 		 * carries `earlier`, and GET …/earlier?before=&limit= hands out pages like the real relay.
 		 */
 		earlier?: unknown[];
+		/** Files the R730 kept for this chat; each one is handed out after delayMs (a slow line). */
+		artifacts?: Array<{ filename: string; mime: string; body: Buffer; delayMs: number }>;
 	} = {},
 ): Promise<StandInRelay> {
 	const rpcCalls: Array<Record<string, unknown>> = [];
@@ -476,7 +478,20 @@ export async function startStandInRelay(
 				JSON.stringify({ ok: true, path, bytes: Buffer.from(data, "base64").length, filename, mime: body.mime }),
 			);
 		} else if (url === `${session}/artifacts`) {
-			res.end(JSON.stringify({ ok: true, artifacts: [] }));
+			const artifacts = (opts.artifacts ?? []).map((f, i) => ({
+				id: `stored-${i}`,
+				filename: f.filename,
+				mime: f.mime,
+				bytes: f.body.length,
+				caption: "",
+				deliveredAt: "2026-12-25T22:19:02.867Z",
+			}));
+			res.end(JSON.stringify({ ok: true, artifacts }));
+		} else if (url.startsWith(`${session}/artifacts/stored-`)) {
+			const file = opts.artifacts?.[Number(url.slice(url.lastIndexOf("-") + 1))];
+			await new Promise((r) => setTimeout(r, file?.delayMs ?? 0));
+			if (!file) res.statusCode = 404;
+			res.end(file?.body);
 		} else if (url === `${session}/prompt`) {
 			const chunks: Buffer[] = [];
 			for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
