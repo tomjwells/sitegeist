@@ -26,6 +26,15 @@ const AGENTS = [
 	"cassianvale",
 	"wealthmindset",
 ];
+/** What the relay calls them (Tom, 2026-12-26: this list still said "quantcoach"); wealthmindset is not in its list. */
+const NAMES: Record<string, string> = {
+	sedcoach: "Sed Coach",
+	quantcoach: "Mastery Coach",
+	jennifer: "Jennifer",
+	startupoperator: "Startup Operator",
+	shreddedcoach: "Shredded Coach",
+	cassianvale: "Cassian Vale",
+};
 const CHATS = [
 	{ id: "sg-1a1a1a1a1a1a", title: "main-pi chat about the R730" },
 	...AGENTS.map((a, i) => ({ id: `sg-${a}-${String(i).repeat(12).slice(0, 12)}`, title: `${a} chat number ${i}` })),
@@ -71,7 +80,12 @@ test(
 		const first = CHATS[0];
 		assert.ok(first);
 		const seeded = seededPrimeSession(first.id, first.title);
-		const relay = await startStandInRelay(first.id, seeded.messages);
+		const relay = await startStandInRelay(first.id, seeded.messages, {
+			agents: () => [
+				{ id: "prime", label: "main-pi (prime-agent)", ok: true, harnesses: ["prime", "pi"] },
+				...Object.entries(NAMES).map(([id, label]) => ({ id, label, ok: true, harnesses: ["prime", "pi"] })),
+			],
+		});
 		const userDataDir = await mkdtemp(join(tmpdir(), "sitegeist-sidebar-"));
 		const context = await chromium.launchPersistentContext(userDataDir, {
 			...(chromePath ? { executablePath: chromePath } : {}),
@@ -172,10 +186,17 @@ test(
 				5_000,
 				"dropdown options",
 			);
-			for (const want of ["All agents", "main-pi", ...AGENTS])
+			for (const want of ["All agents", "main-pi", "wealthmindset", ...Object.values(NAMES)])
 				assert.ok(options.includes(want), `option ${want} in ${JSON.stringify(options)}`);
+			assert.ok(!options.includes("quantcoach"), "no internal id where the relay has a name");
+			const tags = await page.evaluate(() =>
+				Array.from(document.querySelectorAll("sessions-sidebar .group .text-primary\\/80")).map((e) =>
+					e.textContent?.trim(),
+				),
+			);
+			assert.deepEqual(tags, ["main-pi", ...AGENTS.map((a) => NAMES[a] ?? a)], "the rows name the agents");
 			await page.screenshot({ path: join(out, "sessions-agent-dropdown.png") });
-			await page.locator(".select-portal-container").getByText("sedcoach", { exact: true }).click();
+			await page.locator(".select-portal-container").getByText("Sed Coach", { exact: true }).click();
 			await until(
 				() => rowTitles(page),
 				(t) => t.length === 1,
@@ -187,7 +208,7 @@ test(
 				await page
 					.textContent("sessions-sidebar .sg-agent-filter button")
 					.then((t) => t?.replace(/\s+/g, " ").trim()),
-				"sedcoach",
+				"Sed Coach",
 			);
 			await page.screenshot({ path: join(out, "sessions-agent-filtered.png") });
 		} finally {

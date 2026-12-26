@@ -1908,6 +1908,7 @@ const renderApp = () => {
 				<sessions-sidebar
 					.open=${sessionsSidebarOpen}
 					.currentSessionId=${currentSessionId}
+					.agents=${agentList}
 					.activeKey=${activeTab?.key}
 					.activeTitle=${activeTab?.title ?? ""}
 					.onSelect=${(sessionId: string) => loadSession(sessionId)}

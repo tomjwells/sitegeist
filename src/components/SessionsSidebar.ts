@@ -8,6 +8,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import { FolderCog, Link2Off, Pin, PinOff, Plus, Trash2, X } from "lucide";
 import { type AnchorBinding, AnchorsStore, chromeLocalBackend } from "../anchors/anchors.js";
 import { SitegeistSessionListDialog } from "../dialogs/SessionListDialog.js";
+import { agentNameFor, type PrimeAgentInfo } from "../prime/agent-list.js";
 import { isBehind, isListOnly } from "../prime/chat-list.js";
 import { requestChatListSync } from "../prime/chat-list-sync.js";
 import { agentIdFromSessionId, isPrimeSessionId, MAIN_AGENT_ID } from "../prime/constants.js";
@@ -38,6 +39,8 @@ export const SESSIONS_SIDEBAR_OPEN_SETTING = "sessions.sidebarOpen";
 export class SessionsSidebar extends LitElement {
 	@property({ type: Boolean, reflect: true }) open = false;
 	@property({ type: String }) currentSessionId: string | undefined;
+	/** The relay's agents: the filter and the rows show their names, as the badge does. */
+	@property({ attribute: false }) agents: readonly PrimeAgentInfo[] = [];
 	@property({ attribute: false }) onSelect: (sessionId: string) => void = () => {};
 	/**
 	 * A chat another panel has open (another window's sidebar, or a panel tab) was clicked. The panel offers to take it
@@ -270,6 +273,11 @@ export class SessionsSidebar extends LitElement {
 		return new Date(iso).toLocaleDateString();
 	}
 
+	private agentName(id: string): string {
+		const name = agentNameFor(this.agents, id);
+		return name === MAIN_AGENT_ID ? "main-pi" : name;
+	}
+
 	private agentOf(sessionId: string): string {
 		return isPrimeSessionId(sessionId) ? agentIdFromSessionId(sessionId) : "browser";
 	}
@@ -282,12 +290,14 @@ export class SessionsSidebar extends LitElement {
 	private filterLabel(f: string): string {
 		if (f === "all") return "All agents";
 		if (f === "browser") return "Browser agent (old chats)";
-		return f === MAIN_AGENT_ID ? "main-pi" : f;
+		return this.agentName(f);
 	}
 
 	private filterOptions(): string[] {
 		const all = this.sessions.map((s) => this.agentOf(s.id));
-		const agents = Array.from(new Set(all.filter((a) => a !== "browser"))).sort();
+		const agents = Array.from(new Set(all.filter((a) => a !== "browser"))).sort((a, b) =>
+			this.agentName(a).localeCompare(this.agentName(b)),
+		);
 		// The Browser agent is retired (2026-11-08): its option stays only while old chats of it exist
 		return ["all", ...agents, ...(all.includes("browser") ? ["browser"] : [])];
 	}
@@ -434,7 +444,7 @@ export class SessionsSidebar extends LitElement {
 					<div class="text-sm text-foreground truncate" title=${session.title}>${session.title}</div>
 					<div class="text-[11px] text-muted-foreground truncate">
 						${locked ? html`<span class="text-amber-600 dark:text-amber-400 sg-locked-label">${this.lockedLabel(session.id)}</span> · ` : ""}${this.formatDate(session.lastModified)} · ${session.messageCount} ${i18n("messages")} · $${session.usage.cost.total.toFixed(2)}
-						${isPrimeSessionId(session.id) ? html` · <span class="text-primary/80">${this.agentOf(session.id)}</span>` : ""}
+						${isPrimeSessionId(session.id) ? html` · <span class="text-primary/80">${this.agentName(this.agentOf(session.id))}</span>` : ""}
 						${pages > 0 ? html` · <span title=${`Bound to ${pages} page${pages === 1 ? "" : "s"}`}>${pages} ${pages === 1 ? "page" : "pages"}</span>` : ""}
 						${current ? html` · <span class="text-primary">${i18n("Current")}</span>` : ""}
 					</div>

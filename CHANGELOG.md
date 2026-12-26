@@ -7,6 +7,7 @@
 - **The badge has the agent's name, not its id** (2026-12-26; Tom: "Mastery coach is on old name in sitegeist": the badge read "quantcoach").
   - Cause: the names came from one request to the relay when the panel opened. When it failed, the badge showed the id until the panel was opened again (and a new chat was made on the prime harness, which no agent has any more).
   - Now the last list is stored and used at once at the next open; a failed request is tried again after 5 s, 15 s, then every minute; a panel in front fetches it again after 5 minutes (`src/prime/agent-list.ts`). The badge never carries "(offline)"; the pick-an-agent menu still does. An agent no list has named gets a pi chat.
+  - The sessions list too: its agent filter and the tag on each chat had their own code and always showed the ids (main-pi's chats said "prime"). Now the same names as the badge (1.0.336).
   - Relay 2026-12-26.1: `/agents`, `/agents/<id>/health` and `/agents/<id>/sessions` ask the pi body; before, every agent was listed as offline since the prime bodies were removed.
   - Tests: `test:agent-list` (4), `test:agent-names:extension`.
 - **Page scripts no longer hang for good in Zen / Firefox, and `browser_tabs` survives a window the browser cannot list** (2026-12-15; Quant Coach request b1dd0331, Tom's Zen 1.24.1b: every `browser_eval` / `browser_page` timed out and `browser_tabs` failed with a bare "An unexpected error occurred").
